@@ -83,11 +83,57 @@ export function setNext(fn: NextFn | null) {
   try { navigator.mediaSession.setActionHandler('nexttrack', fn ? () => nextFn?.({ user: false }) : null); } catch { /* 不支持 */ }
 }
 
+// ── 出声之前的检查（功能页交进来；播放器不认识具体规则，比如「只用耳机播」）──
+/** 回 null = 放行；回一句话 = 不出声，这句话显示在播放条上。抛错、超时一律当不放行（宁可不响）。 */
+type Guard = () => Promise<string | null>;
+let guard: Guard | null = null;
+const GUARD_TIMEOUT_MS = 3000;
+const RECHECK_MS = 5000;
+let lastRecheck = 0;
+
+/** 设置出声前的检查：每次开播、继续播之前都问一次；播着的时候每隔几秒和设备变化时再问（耳机可能中途断开），不放行就暂停。 */
+export function setPlayGuard(fn: Guard | null) { guard = fn; }
+
+async function guardSays(): Promise<string | null> {
+  if (!guard) return null;
+  try {
+    return await Promise.race([guard(), new Promise<string>((r) => setTimeout(() => r('检查输出设备超时，没播'), GUARD_TIMEOUT_MS))]);
+  } catch (e) {
+    return `检查输出设备失败，没播：${(e as Error)?.message ?? e}`;
+  }
+}
+
+/** 先过检查再出声。没设检查时同步调 play()（保住用户手势：异步之后再 play() Safari 会拦）。 */
+function startAudio(a: HTMLAudioElement, id: string): Promise<boolean> {
+  const fail = (e: Error) => set({ loading: false, error: e.name === 'NotAllowedError' ? '浏览器拦住了自动播放，点一下 ▶' : e.message });
+  if (!guard) { a.play().catch(fail); return Promise.resolve(true); }
+  return guardSays().then((msg) => {
+    if (player.value.track?.id !== id) return false;   // 检查期间换了轨道 / 关了
+    if (msg) { a.pause(); set({ loading: false, playing: false, error: msg }); return false; }
+    if (player.value.error) set({ error: null });
+    a.play().catch(fail);
+    return true;
+  });
+}
+
+/** 播着的时候再问一次：不放行就暂停（比如蓝牙耳机断了、系统切回外放）。 */
+function recheck(force = false) {
+  const a = audio;
+  if (!guard || !a || a.paused) return;
+  const now = Date.now();
+  if (!force && now - lastRecheck < RECHECK_MS) return;
+  lastRecheck = now;
+  // 播着时只认明确的「不放行」：检查超时、出错（锁屏后台时可能变慢）不打断正在听的
+  void guard().then((msg) => { if (msg && !a.paused) { a.pause(); set({ error: msg }); } }).catch(() => {});
+}
+
 function el(): HTMLAudioElement {
   if (audio) return audio;
   const a = new Audio();
   a.preload = 'auto';
-  a.addEventListener('timeupdate', () => { set({ pos: a.currentTime }); save(); updatePositionState(); });
+  a.addEventListener('timeupdate', () => { set({ pos: a.currentTime }); save(); updatePositionState(); recheck(); });
+  a.addEventListener('playing', () => recheck(true));
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => recheck(true));
   a.addEventListener('durationchange', () => set({ dur: Number.isFinite(a.duration) ? a.duration : 0 }));
   a.addEventListener('play', () => { set({ playing: true }); setMs('playing'); });
   a.addEventListener('pause', () => { set({ playing: false }); setMs('paused'); save(true); });
@@ -118,7 +164,7 @@ function installMediaSession() {
   if (!('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
   const h: [MediaSessionAction, MediaSessionActionHandler][] = [
-    ['play', () => { void audio?.play(); }],
+    ['play', () => resume()],
     ['pause', () => audio?.pause()],
     ['seekbackward', (d) => seekBy(-(d.seekOffset || SKIP.back))],
     ['seekforward', (d) => seekBy(d.seekOffset || SKIP.fwd)],
@@ -137,7 +183,7 @@ function releaseBlob(a: HTMLAudioElement) {
 export function play(t: Track) {
   const a = el();
   const cur = player.value.track;
-  if (cur && cur.id === t.id && a.src) { void a.play(); return; }
+  if (cur && cur.id === t.id && a.src) { if (a.paused) void startAudio(a, t.id); return; }
   if (cur) save(true);
   set({ track: t, playing: false, pos: t.startAt ?? 0, dur: t.duration ?? 0, loading: true, error: null });
   releaseBlob(a);
@@ -150,23 +196,30 @@ export function play(t: Track) {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist ?? '', album: t.album ?? '' });
   }
-  a.play().catch((e: Error) => set({ loading: false, error: e.name === 'NotAllowedError' ? '浏览器拦住了自动播放，点一下 ▶' : e.message }));
+  void startAudio(a, t.id);
 }
 
-export function toggle() {
+/** 暂停后继续播（播放条 ▶、锁屏 ▶）：先过出声检查，再对一下别的设备的进度。 */
+function resume() {
   const a = el();
   const t = player.value.track;
-  // 没有轨道（常驻的空闲态）：▶ = 播「下一条」（功能页决定是哪条，比如播放队列里第一条没听完的）
-  if (!t) { nextFn?.({ user: true }); return; }
-  if (!a.paused) { a.pause(); return; }
-  if (!t.syncPos) { void a.play(); return; }
-  // 继续播之前对一下别的设备的进度。play() 要在点击的同一个任务里调才算用户手势（Safari 很严）：
-  // 所以先播、再在拿到结果后跳 —— 最多响一两秒旧位置，换来任何浏览器都不被拦。
-  void a.play();
+  if (!t || !a.paused) return;
+  // play() 要在点击的同一个任务里调才算用户手势（Safari 很严）：所以先播、再在拿到进度后跳 ——
+  // 最多响一两秒旧位置，换来任何浏览器都不被拦。设了出声检查时 play() 只能等检查完再调（Chrome 的手势是粘性的，不受影响）。
+  void startAudio(a, t.id);
+  if (!t.syncPos) return;
   const id = t.id;
   void Promise.race([t.syncPos(), new Promise<null>((r) => setTimeout(() => r(null), 2000))]).then((p) => {
     if (p !== null && player.value.track?.id === id && Math.abs(p - a.currentTime) > 5) seek(p);
   }).catch(() => {});
+}
+
+export function toggle() {
+  const a = el();
+  // 没有轨道（常驻的空闲态）：▶ = 播「下一条」（功能页决定是哪条，比如播放队列里第一条没听完的）
+  if (!player.value.track) { nextFn?.({ user: true }); return; }
+  if (!a.paused) { a.pause(); return; }
+  resume();
 }
 
 export function seek(sec: number) {
