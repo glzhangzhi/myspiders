@@ -38,7 +38,7 @@ class NavItem:
     id: str
     title: str
     icon: str
-    group: str = "life"          # work / life / collect / ops
+    group: str = "life"          # work / life / collect / ops / archive（用完但保留、默认折叠）
     order: int = 100
     legacy_url: Optional[str] = None
 

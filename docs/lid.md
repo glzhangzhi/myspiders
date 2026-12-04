@@ -2,6 +2,22 @@
 
 「Leben in Deutschland / Einbürgerungstest」黑森州题库刷题。单人自用、手机优先、不做任何推送。
 
+## 归档状态（2026-12-04）
+
+机主当天考完。代码、题库（`data/`）、构建脚本、单测原样保留；导航从「生活」挪进默认折叠的「归档」组，
+页面和接口照常可用。个人记录已清空：Mongo `lid_progress` / `lid_answers` / `lid_exams` 已 drop
+（清之前导出到服务器 `/root/backups/lid-final/*.json`，Extended JSON），`.env` 的 `lid_exam_date` 已删。
+集合由 `repo.py` 懒建，下次作答时自动重建并带上索引，不用手动建。
+
+**给下一个人用**：在 `.env` 写 `lid_exam_date=YYYY-MM-DD` 并重启，打开页面即从零开始；
+把导航 `group` 改回 `life` 即可回到常用区。中文显示档位存在浏览器 localStorage（`lid-zh-mode`），换设备/浏览器才是全新的。
+用之前先看下文「现任官员」一节：题库是 2025-05 的官方版，换届后要重建。
+
+**若要做成开放给他人的独立页面**：现在是单用户设计 —— 三个集合不带用户字段、写接口靠全站 admin token。
+多人用要先给进度/日志/考卷加用户维度（或整套搬到前端 localStorage / IndexedDB 做纯静态页，SRS 逻辑在 `srs.py`
+和 `web/src/pages/lid/logic.ts`，判分在 `exam.py`）。另外题目图片的版权署名（`credit`）对外发布时必须保留，
+交叉核对用的 abdullahbutt 数据是 CC BY-NC，不进产物也不能分发。
+
 - 考试规则：33 题（30 道通用题 + 3 道本州题），60 分钟，答对 17 题及格。
 - 题库：300 道通用题 + HE-1..HE-10，共 310 题，官方 PDF Stand 07.05.2025。
 - 页面 `/dashboard/lid`，代码 `app/features/lid/` + `web/src/pages/Lid.tsx`、`web/src/pages/lid/*`。

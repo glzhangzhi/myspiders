@@ -9,6 +9,7 @@ export const GROUPS: { id: string; title: string; fold?: boolean }[] = [
   { id: 'life', title: '生活' },
   { id: 'collect', title: '收藏', fold: true },
   { id: 'ops', title: '运维', fold: true },
+  { id: 'archive', title: '归档', fold: true },
 ];
 
 export const navItems = signal<NavItem[]>([]);
