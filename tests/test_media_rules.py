@@ -168,3 +168,11 @@ def test_empty_and_naive_datetimes():
     w = _w("a", 5, 5, 5, 5)
     w["published_at"] = w["published_at"].replace(tzinfo=None)  # Mongo 读出来是 naive UTC
     assert R.rank_works([w], NOW)[0]["score"] == 50
+
+
+def test_normalize_tags():
+    """作者标签：去空白和 #、不分大小写去重、截断、限个数。"""
+    assert R.normalize_tags([" 热舞 ", "#AI", "ai", "", None, "热舞", "＃  古风  汉服 "]) == ["热舞", "AI", "古风 汉服"]
+    assert R.normalize_tags(None) == []
+    assert R.normalize_tags(["x" * 50]) == ["x" * R.TAG_MAX_LEN]
+    assert len(R.normalize_tags([str(i) for i in range(30)])) == R.TAGS_MAX

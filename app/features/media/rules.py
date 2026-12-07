@@ -153,3 +153,24 @@ def _ts(v) -> float:
     if isinstance(v, datetime):
         return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).timestamp()
     return 0.0
+
+
+# ── 作者标签（机主自己打，如「热舞」「AI」）─────────────────────────────
+
+TAG_MAX_LEN = 20
+TAGS_MAX = 12
+
+
+def normalize_tags(tags) -> list[str]:
+    """去首尾空白和 #、合并内部空白、截断，按首次出现去重（不分大小写），最多 TAGS_MAX 个。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tags or []:
+        t = re.sub(r"\s+", " ", str(t or "")).strip().lstrip("#＃").strip()[:TAG_MAX_LEN]
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+        if len(out) >= TAGS_MAX:
+            break
+    return out
+

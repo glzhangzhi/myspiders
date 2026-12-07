@@ -61,6 +61,7 @@ class SourceIn(BaseModel):
 class SourcePatch(BaseModel):
     pick_username: Optional[str] = None
     name: Optional[str] = None
+    tags: Optional[List[str]] = None   # 整组替换
 
 
 @router.get("/sources")
@@ -89,6 +90,8 @@ def patch_source(sid: str, body: SourcePatch):
     fields: dict = {}
     if body.name is not None:
         fields["name"] = body.name.strip()
+    if body.tags is not None:
+        fields["tags"] = R.normalize_tags(body.tags)
     return _doc(repo.patch_source(sid, fields) or src)
 
 

@@ -111,6 +111,10 @@ class MediaRepo:
                    "head_url": head_url, "status": "active", "candidates": []}
             self.sources.insert_one(doc)
             existing = doc
+        elif old.get("tags"):
+            # 同一个人加了两次：两边的标签合起来
+            tags = R.normalize_tags(list(existing.get("tags") or []) + list(old["tags"]))
+            existing = self.patch_source(new_id, {"tags": tags}) or existing
         self.sources.delete_one({"_id": old_id})
         self.items.update_many({"source_id": old_id}, {"$set": {"source_id": new_id}})
         return existing

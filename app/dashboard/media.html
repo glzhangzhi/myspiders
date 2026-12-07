@@ -89,6 +89,22 @@ input:focus, select:focus { outline:none; border-color:var(--accent); }
   border-radius:16px; cursor:pointer; font-size:11.5px; background:var(--bg); }
 .cand:hover { border-color:var(--accent); }
 .cand img { width:18px; height:18px; border-radius:50%; }
+/* 作者标签 */
+.tagbar { display:flex; flex-wrap:wrap; gap:4px; margin:-2px 0 8px; flex:0 0 auto; max-height:96px; overflow-y:auto; }
+.tagbtn { font-size:11px; padding:2px 8px; border-radius:12px; border:1px solid var(--border); background:transparent;
+  color:var(--text-dim); cursor:pointer; font-family:inherit; white-space:nowrap; }
+.tagbtn:hover { color:var(--text); border-color:var(--text-dim); }
+.tagbtn.on { border-color:var(--accent); color:var(--accent); background:var(--accent-bg); }
+.tagbtn .n { margin-left:3px; opacity:.75; font-variant-numeric:tabular-nums; }
+.src .tags { display:flex; flex-wrap:wrap; gap:3px; margin-top:3px; }
+.tag { font-size:10.5px; padding:0 6px; border-radius:8px; background:var(--surface2); color:var(--text-dim); cursor:pointer; }
+.tag:hover { color:var(--accent); }
+.tagedit { margin-top:6px; padding:6px; border:1px dashed var(--border); border-radius:6px; }
+.tagedit .opts { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
+.tagedit .row { display:flex; gap:4px; }
+.tagedit input { flex:1; min-width:0; padding:3px 7px; font-size:11.5px; }
+.src .ops .tg { color:var(--text-dim); border:0; padding:2px 4px; opacity:.6; }
+.src .ops .tg:hover { color:var(--accent); opacity:1; }
 .pill { font-size:10.5px; padding:1px 7px; border-radius:10px; border:1px solid var(--border); color:var(--text-dim); white-space:nowrap; }
 .pill.acc { border-color:var(--accent); color:var(--accent); }
 
@@ -207,6 +223,7 @@ td.nowrap { white-space:nowrap; color:var(--text-dim); }
       </div>
       <div id="wx-cands"></div>
       <input type="text" class="srcfilter" id="wx-filter" placeholder="在已添加的作者里找…" oninput="renderSources()">
+      <div class="tagbar" id="tagbar"></div>
       <div id="wx-list" class="srclist"></div>
     </section>
 
@@ -239,6 +256,9 @@ const S = { status: null, sources: [], items: [], counts: {}, tab: 'pending', fi
             cur: null, rank: null, page: 1, sel: new Set(), anchor: null, gone: new Set() };
 const TABS = [['pending','待下载'],['downloading','下载中'],['done','已下载'],['failed','失败'],['ignored','已忽略']];
 { const t = lsGet('media.tab', ''); if (TABS.some(x => x[0] === t)) S.tab = t; }
+// 标签筛选：选了几个就要「全都有」；'' 代表「无标签」。记在本地，刷新后保留
+S.tagSel = new Set((() => { try { return JSON.parse(lsGet('media.tags', '[]')) || []; } catch (_) { return []; } })());
+S.tagEdit = null;   // 正在编辑标签的作者 id
 S.cur = lsGet('media.cur', '') || null;
 const PAGE_SIZE = 30;
 
@@ -364,12 +384,16 @@ function srcRow(s) {
       (s.candidates || []).map(cd => `<span class="cand" onclick="pick('${escAttr(s.id)}','${escAttr(cd.username)}')">${cd.head_url ? `<img src="${escAttr(cd.head_url)}" referrerpolicy="no-referrer">` : ''}${esc(cd.nickname)}</span>`).join('') + '</div>';
   }
   if (s.last_scan_error && s.status !== 'needs_pick') extra += `<div class="err">${esc(s.last_scan_error)}</div>`;
+  const tags = s.tags || [];
+  const tagHtml = tags.length ? `<div class="tags">${tags.map(t => `<span class="tag" onclick="toggleTagFilter('${escAttr(jsq(t))}', true)" data-tip="只看「${escAttr(t)}」">${esc(t)}</span>`).join('')}</div>` : '';
+  if (S.tagEdit === s.id) extra += tagEditor(s);
   return `<div class="src ${S.cur === s.id ? 'on' : ''}" data-id="${escAttr(s.id)}">
     ${avatar}
     <div class="body"><div class="nm">${esc(name)}${c.new && s.last_new_count ? ` <span class="pill acc" data-tip="上次检测发现的新作品">新 ${s.last_new_count}</span>` : ''}</div>
-      <div class="meta">${meta}</div>${extra}</div>
+      <div class="meta">${meta}</div>${tagHtml}${extra}</div>
     <div class="ops">
       <button class="btn btn-ghost ${S.cur === s.id ? 'btn-primary' : ''}" onclick="openPick('${escAttr(s.id)}')">筛选作品</button>
+      <button class="btn btn-ghost tg" onclick="openTagEdit('${escAttr(s.id)}')" title="给这个作者打标签（热舞、AI…）">🏷 标签</button>
       <button class="btn btn-ghost del" onclick="delSource('${escAttr(s.id)}')" title="删除作者（已下载 / 已忽略的记录保留）">删除</button>
     </div>
   </div>`;
@@ -377,12 +401,87 @@ function srcRow(s) {
 function renderSources() {
   const all = S.sources;
   const q = document.getElementById('wx-filter').value.trim().toLowerCase();
-  const list = q ? all.filter(s => (s.name || s.input || '').toLowerCase().includes(q)) : all;
+  // 按名字过滤后再算各标签的数量：按钮上的数 = 点下去会剩几个
+  const byName = q ? all.filter(s => (s.name || s.input || '').toLowerCase().includes(q)) : all;
+  const known = allTags();
+  [...S.tagSel].forEach(t => { if (t !== '' && !known.includes(t)) S.tagSel.delete(t); });
+  const list = byName.filter(matchTags);
+  renderTagBar(byName, known);
   // 有待筛新作品的排前面，其余按名字
   list.sort((a, b) => ((b.last_new_count && (b.counts || {}).new) ? 1 : 0) - ((a.last_new_count && (a.counts || {}).new) ? 1 : 0)
     || (a.name || a.input || '').localeCompare(b.name || b.input || '', 'zh'));
-  document.getElementById('wx-n').textContent = all.length ? (q ? `${list.length} / ${all.length} 个` : `${all.length} 个`) : '';
-  document.getElementById('wx-list').innerHTML = list.length ? list.map(srcRow).join('') : '<div class="empty">还没有作者</div>';
+  document.getElementById('wx-n').textContent = all.length ? (list.length !== all.length ? `${list.length} / ${all.length} 个` : `${all.length} 个`) : '';
+  document.getElementById('wx-list').innerHTML = list.length ? list.map(srcRow).join('')
+    : `<div class="empty">${all.length ? '没有符合筛选的作者' : '还没有作者'}</div>`;
+  const ed = document.querySelector('.tagedit input'); if (ed && S._focusTag) { ed.focus(); S._focusTag = false; }
+}
+
+// ── 作者标签 ──────────────────────────────────────────────────────────────
+function jsq(s) { return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+function allTags() {
+  const n = {}; S.sources.forEach(s => (s.tags || []).forEach(t => { n[t] = (n[t] || 0) + 1; }));
+  return Object.keys(n).sort((a, b) => n[b] - n[a] || a.localeCompare(b, 'zh'));
+}
+function matchTags(s) {
+  const tags = s.tags || [];
+  for (const t of S.tagSel) {
+    if (t === '' ? tags.length : !tags.includes(t)) return false;
+  }
+  return true;
+}
+function renderTagBar(byName, known) {
+  const bar = document.getElementById('tagbar');
+  if (!known.length) { bar.innerHTML = ''; bar.style.display = 'none'; return; }
+  bar.style.display = '';
+  // 数量 = 在当前名字筛选 + 已选标签的基础上，再加上这个标签会剩几个
+  const cnt = t => byName.filter(s => matchTags(s) && (t === '' ? !(s.tags || []).length : (s.tags || []).includes(t))).length;
+  const btn = (t, label) => {
+    const on = S.tagSel.has(t);
+    const n = on ? byName.filter(matchTags).length : cnt(t);
+    return `<button class="tagbtn ${on ? 'on' : ''}" onclick="toggleTagFilter('${escAttr(jsq(t))}')" ${!on && !n ? 'disabled style="opacity:.35"' : ''}>${esc(label)}<span class="n">${n}</span></button>`;
+  };
+  bar.innerHTML = `<button class="tagbtn ${S.tagSel.size ? '' : 'on'}" onclick="toggleTagFilter(null)">全部<span class="n">${byName.length}</span></button>` +
+    known.map(t => btn(t, t)).join('') + btn('', '无标签');
+}
+// only=true（点作者行里的标签）：只看这一个；否则在已选的基础上加 / 减
+function toggleTagFilter(t, only) {
+  if (t === null) S.tagSel.clear();
+  else if (only) { const was = S.tagSel.size === 1 && S.tagSel.has(t); S.tagSel.clear(); if (!was) S.tagSel.add(t); }
+  else if (S.tagSel.has(t)) S.tagSel.delete(t);
+  else { if (t === '') S.tagSel.clear(); else S.tagSel.delete(''); S.tagSel.add(t); }
+  lsSet('media.tags', JSON.stringify([...S.tagSel]));
+  renderSources();
+}
+function tagEditor(s) {
+  const mine = new Set(s.tags || []);
+  const opts = [...new Set([...(s.tags || []), ...allTags()])];
+  return `<div class="tagedit" onclick="event.stopPropagation()">
+    ${opts.length ? `<div class="opts">${opts.map(t => `<button class="tagbtn ${mine.has(t) ? 'on' : ''}" onclick="flipTag('${escAttr(s.id)}','${escAttr(jsq(t))}')">${esc(t)}</button>`).join('')}</div>` : ''}
+    <div class="row"><input type="text" placeholder="新标签，回车添加（可用逗号分隔多个）" maxlength="60"
+        onkeydown="if(event.key==='Enter')addTagInput('${escAttr(s.id)}',this);if(event.key==='Escape')openTagEdit(null)">
+      <button class="btn btn-ghost" onclick="addTagInput('${escAttr(s.id)}',this.previousElementSibling)">添加</button>
+      <button class="btn btn-ghost" onclick="openTagEdit(null)">完成</button></div></div>`;
+}
+function openTagEdit(sid) { S.tagEdit = S.tagEdit === sid ? null : sid; S._focusTag = !!S.tagEdit; renderSources(); }
+async function saveTags(sid, tags) {
+  try {
+    const d = await api('/sources/' + encodeURIComponent(sid), { method: 'PATCH', body: JSON.stringify({ tags }) });
+    const i = S.sources.findIndex(x => x.id === sid);
+    if (i >= 0) S.sources[i] = { ...S.sources[i], tags: d.tags || [] };
+    renderSources();
+  } catch (e) { showToast(e.message, 'err'); }
+}
+function flipTag(sid, t) {
+  const s = S.sources.find(x => x.id === sid); if (!s) return;
+  const tags = s.tags || [];
+  saveTags(sid, tags.includes(t) ? tags.filter(x => x !== t) : [...tags, t]);
+}
+async function addTagInput(sid, inp) {
+  const s = S.sources.find(x => x.id === sid); if (!s) return;
+  const add = inp.value.split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+  if (!add.length) return;
+  S._focusTag = true;
+  await saveTags(sid, [...(s.tags || []), ...add]);
 }
 async function addWx() {
   const inp = document.getElementById('wx-in'); const v = inp.value.trim(); if (!v) return;
