@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 执行端 = Windows（电脑微信 + Windows 版 ltaoo），agent 跑在同机 WSL2 里。一次性准备，幂等可重跑。
 #
-#   在服务器上执行：  ssh <WSL 执行端> 'bash -s' < deploy/media-agent/setup_windows.sh
+#   在服务器上执行：  ssh <WSL 执行端> 'bash -s -- "D:\\Videos\\视频号"' < deploy/media-agent/setup_windows.sh
+#   参数 = 下载目录（Windows 路径，和 .env 的 MEDIA_WX_ROOT 一致）；省略时用 D:\Videos\视频号
 #
 # 前提：WSL2 networkingMode=mirrored（WSL 的 127.0.0.1 就是 Windows 的），有 python3 / ffmpeg / openssl。
 # 装的东西（%LOCALAPPDATA%\wx_video_download\）：
@@ -22,7 +23,7 @@ set -euo pipefail
 
 VER=v261123
 SHA=7df226d1e797d5a8dad395b647508870fed92cb059c96e13e0307bd0b75b5e22   # safe 版 zip
-DL_DIR='D:\片子'
+DL_DIR="${1:-D:\\Videos\\视频号}"
 CA_NAME="media-agent wx qq-only CA"
 W=/mnt/c/Windows/System32
 cd /mnt/c   # Windows 程序在 WSL 的 cwd 下会报 UNC 警告

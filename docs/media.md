@@ -41,7 +41,8 @@ OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；Windows / 
 ## 一次性准备：Windows 执行端
 
 1. 前提：WSL2 开 `networkingMode=mirrored`，WSL 里有 `python3`、`ffmpeg`、`openssl`，服务器能 ssh 进 WSL。
-2. 在服务器上：`ssh <执行端> 'bash -s' < deploy/media-agent/setup_windows.sh`。做的事：
+2. 在服务器上：`ssh <执行端> 'bash -s -- "<下载目录>"' < deploy/media-agent/setup_windows.sh`
+   （下载目录是 Windows 路径，与 `MEDIA_WX_ROOT` 一致）。做的事：
    - 校验 sha256 后放 ltaoo **safe 版**到 `%LOCALAPPDATA%\wx_video_download\`（safe = 不加 UPX 壳的同一程序，少被杀软误报）；
    - 生成**名称受限 CA**（同下文 Linux 那张，只能签 qq.com），`certutil -user -addstore Root` 装进**当前用户**
      根存储（Windows 弹一次「安全警告」，点「是」）；`config.yaml` 里 `cert.*` 指向它、`skipInstallRootCert: true`，

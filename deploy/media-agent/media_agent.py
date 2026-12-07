@@ -65,8 +65,8 @@ def pidfile(lane: str) -> str:
 DEFAULT_CONFIG = {
     "ltaoo_url": "http://127.0.0.1:2022",
     # 下载根目录，**按 ltaoo 那一侧的写法**：ltaoo 是 Linux 版就写 Linux 路径（可用 ~）；
-    # ltaoo 是 Windows 版、agent 跑在同机 WSL 里，就写 Windows 路径（D:\片子）——
-    # 原样交给 ltaoo，agent 自己查文件 / 磁盘时换成 /mnt/d/片子（见 local_path）。
+    # ltaoo 是 Windows 版、agent 跑在同机 WSL 里，就写 Windows 路径（D:\Videos）——
+    # 原样交给 ltaoo，agent 自己查文件 / 磁盘时换成 /mnt/d/Videos（见 local_path）。
     "wx_root": "~/Videos/视频号",
     "wx_pages_per_scan": 3,     # 定时检测：只看最新几页，碰到大多已知就停
     "wx_pages_full": 200,       # 抓全量：最多翻多少页（每页约 15 条 → 3000 条）
@@ -122,7 +122,7 @@ def is_windows_path(p: str) -> bool:
 def local_path(p: str, mount_root: str = "/mnt", native_windows: bool = os.name == "nt") -> str:
     """ltaoo 那一侧的路径 → agent 这一侧能 os.path.exists 的路径。
 
-    Windows 版 ltaoo + WSL 里的 agent：`D:\\片子\\a.mp4` → `/mnt/d/片子/a.mp4`。
+    Windows 版 ltaoo + WSL 里的 agent：`D:\\Videos\\a.mp4` → `/mnt/d/Videos/a.mp4`。
     其余（同一系统）只展开 `~`。
     """
     if not p:
