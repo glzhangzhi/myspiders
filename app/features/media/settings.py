@@ -7,18 +7,17 @@ from pydantic import BaseModel
 
 
 class MediaSettings(BaseModel):
-    # ── 媒体下载（视频号作者 + YouTube 列表）──────────────────────────────
-    # 执行端是另一台 Windows 机器上的 WSL：服务器经 ssh 把 deploy/win-media/media_agent.py 推过去再跑。
-    # 视频号没有对外接口，作者列表只能借电脑微信的登录态拿（ltaoo/wx_channels_download
-    # 的本地 API），所以**检测只在那台电脑开着时发生**，关机期间不检测、不报错。
-    # 详见 docs/media.md。
-    media_agent_host: str = ""                      # ~/.ssh/config 里的别名；空 = 未配置（检测静默跳过）
-    media_agent_python: str = "/root/media-agent/.venv/bin/python"
-    media_agent_path: str = "/root/media-agent/agent.py"
-    media_ltaoo_url: str = "http://127.0.0.1:2022"  # WSL mirrored 网络，localhost 即 Windows
-    media_wx_root_win: str = "D:\\Downloads\\视频号"   # ltaoo 是 Windows 程序，给它 Windows 路径
-    media_yt_root: str = "/mnt/d/Downloads/YouTube"  # yt-dlp 跑在 WSL，给它 WSL 路径
-    media_yt_cookies: str = ""                      # yt-dlp 的 cookies.txt（WSL 路径），可空
+    # ── 视频号下载 ──────────────────────────────────────────────────────
+    # 执行端是一台开着电脑版微信的 Linux 桌面（普通用户、无需 sudo）：服务器经 ssh 把
+    # deploy/media-agent/media_agent.py 推过去再跑。视频号没有对外接口，作者主页只能借
+    # 电脑微信的登录态拿（ltaoo/wx_channels_download 的本地 API），所以**检测只在执行端
+    # 开着、微信里开着视频号时发生**，否则静默跳过。详见 docs/media.md。
+    media_agent_host: str = ""                      # ssh 目标（别名或 user@host）；空 = 未配置（静默跳过）
+    media_agent_python: str = "python3"             # 执行端的系统 python（agent 只用标准库）
+    # 远端路径里的 `~` 由远端 shell 展开（push_agent / run_once 都不加引号），别写成带空格的路径
+    media_agent_path: str = "~/.local/share/media-agent/agent.py"
+    media_ltaoo_url: str = "http://127.0.0.1:2022"  # ltaoo 与 agent 在同一台机器
+    media_wx_root: str = "~/Videos/视频号"            # 下载目录（执行端路径，agent 负责展开 ~）
     media_scan_interval_minutes: int = 30
-    media_min_free_gb: float = 20.0                 # D 盘低于此值拒绝开始下载
+    media_min_free_gb: float = 20.0                 # 执行端磁盘低于此值拒绝开始下载
     media_ntfy_topic: str = "media"

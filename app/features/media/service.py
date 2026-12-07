@@ -1,34 +1,37 @@
-"""媒体下载：检测 / 下载 / 停止的编排。
+"""视频号下载：检测 / 筛选作品 / 预览 / 下载的编排。
 
-## 一次只跑一件事
+## 两条车道
 
-全局**非阻塞**锁：检测和下载共用。那台电脑上 agent 也有自己的 pidfile 锁，
-两层是因为服务器这层要能立刻回「已有任务在跑」（而不是 ssh 过去才知道），
-那边那层防的是服务器重启后旧 ssh 会话还没断干净时的重入。
+- **read**：定时检测（每个作者看最新几页）与「筛选作品」（把一个作者翻到底）；
+- **dl**：下载。
+两条各一把**非阻塞**锁，可以同时跑：一边下着，一边筛下一个作者。执行端 agent 也按同样
+两条车道各有 pidfile —— 服务器这层能立刻回「已有任务在跑」，那边那层防服务器重启后
+旧 ssh 会话还没断干净时的重入。预览是短命令，不占车道。
 
 ## 断了怎么办
 
-- ssh 中途断（关机、睡眠、断网）：在跑的条目退回 pending、本次运行记 failed，
+- ssh 中途断（关机、睡眠、断网）：在下的作品退回 pending、本次运行记 failed，
   **不推送** —— 恢复手段就是「下次开机再点一下」，推了也只是噪音。
 - myspider 自己重启：启动时 `recover_on_startup()` 把 downloading 打回 pending、
   running 的运行记为 interrupted。远端 agent 由断管 / 父进程消失自己收尾。
 
-## 推送
+## 推送（topic `media`，都是 low：路过看见就行，动作是「开电脑去筛」，不急）
 
-只有两种（topic `media`，都是 low：路过看见就行，动作是「开电脑点按钮」不急）：
-- **自动**检测发现了新条目 —— 手动点的检测结果就在眼前，不推；
+- **自动**检测发现已在盯的作者有新作品（新加的作者首次检测不算）；
 - 一批下载结束的汇总。
-离线、没有新东西、手动检测，一律不推（「没消息」不推通知，见 push_service）。
+新作品**不会自动进下载队列** —— 下什么永远由机主在「筛选作品」里挑。
 """
 
 from __future__ import annotations
 
+import base64
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.core.logging import get_logger
+from app.core.paths import DATA_DIR
 from app.core.settings import settings
 from app.features.media.repo import get_media_repo
 from app.features.media import agent_client as agent
@@ -36,9 +39,15 @@ from app.features.media import rules as R
 
 logger = get_logger("media")
 
-_lock = threading.Lock()
-_stop_flag = threading.Event()
-_current: dict[str, Any] = {"run_id": None, "kind": None, "agent": None}
+LANES = ("read", "dl")
+_locks = {lane: threading.Lock() for lane in LANES}
+_stop = {lane: threading.Event() for lane in LANES}
+_current: dict[str, dict[str, Any]] = {lane: {"run_id": None, "kind": None, "agent": None} for lane in LANES}
+KIND_LANE = {"scan": "read", "collect": "read", "download": "dl"}
+
+PREVIEW_DIR = DATA_DIR / "media_preview"
+_preview_sem = threading.Semaphore(2)   # 执行端同时最多两个 ffmpeg：预览是悬停触发的，扫一排会连发
+MEDIA_URL_TTL = timedelta(hours=40)     # CDN 链接约 48h 有效，留点余量
 
 
 class Busy(Exception):
@@ -49,22 +58,26 @@ class Offline(Exception):
     pass
 
 
+OFFLINE_MSG = "执行端离线"
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def is_busy() -> bool:
-    return _lock.locked()
+def is_busy(lane: str) -> bool:
+    return _locks[lane].locked()
 
 
 # ─────────────────────────────────────────────────────────────────────────
 # 来源
 # ─────────────────────────────────────────────────────────────────────────
 
-def add_source(platform: str, raw: str, pick: Optional[dict] = None) -> dict:
-    """添加来源。视频号如果给了 pick（前端搜索后点选的候选），直接按 username 建。"""
+def add_source(raw: str, pick: Optional[dict] = None) -> dict:
+    """添加作者。给了 pick（前端搜索后点选的候选）就直接按 username 建。"""
     repo = get_media_repo()
-    if platform == "wx" and pick and pick.get("username"):
+    platform = "wx"
+    if pick and pick.get("username"):
         parsed = R.ParsedSource("wx", pick["username"], pick["username"])
         return repo.add_source(parsed, name=pick.get("nickname") or "",
                                extra={"head_url": pick.get("head_url") or ""})
@@ -127,110 +140,126 @@ class _RunLog:
 
 
 def _start(kind: str, trigger: str) -> str:
-    if not _lock.acquire(blocking=False):
-        raise Busy("已有任务在跑")
-    _stop_flag.clear()
+    lane = KIND_LANE[kind]
+    if not _locks[lane].acquire(blocking=False):
+        raise Busy("已有下载在跑" if lane == "dl" else "已有检测 / 筛选在跑")
+    _stop[lane].clear()
     try:
         run_id = get_media_repo().start_run(kind, trigger)
     except Exception:
-        _lock.release()
+        _locks[lane].release()
         raise
-    _current.update(run_id=run_id, kind=kind, agent=None)
+    _current[lane].update(run_id=run_id, kind=kind, agent=None)
     return run_id
 
 
-def _end() -> None:
-    _current.update(run_id=None, kind=None, agent=None)
+def _end(kind: str) -> None:
+    lane = KIND_LANE[kind]
+    _current[lane].update(run_id=None, kind=None, agent=None)
     agent.invalidate_ping()
-    _lock.release()
+    _locks[lane].release()
+
+
+def _label(src: dict) -> str:
+    return src.get("name") or src.get("input") or src["_id"]
+
+
+class _SourceEvents:
+    """scan / collect 共用的作者事件处理：绑定、待选、落库。"""
+
+    def __init__(self, repo, sources: list[dict], rl: _RunLog):
+        self.repo = repo
+        self.by_id = {s["_id"]: s for s in sources}
+        self.rl = rl
+
+    def handle(self, ev: dict) -> Optional[dict]:
+        """处理通用事件；found 返回 (src, 新增条数) 供调用方统计。"""
+        kind, sid = ev.get("ev"), ev.get("source_id")
+        repo, rl = self.repo, self.rl
+        if kind == "log":
+            rl.line(ev.get("msg", ""))
+        elif kind == "wx_status" and not ev.get("available"):
+            rl.line("⚠ 视频号页面未连接（执行端的电脑微信里打开视频号）")
+        elif kind == "resolved" and sid in self.by_id:
+            new = repo.rekey_source(sid, ev["username"], ev.get("nickname", ""), ev.get("head_url", ""))
+            self.by_id[new["_id"]] = new
+            self.by_id[sid] = new
+            rl.line(f"已绑定作者 {ev.get('nickname')}")
+        elif kind == "needs_pick" and sid in self.by_id:
+            repo.patch_source(sid, {"status": "needs_pick", "candidates": ev.get("candidates") or [],
+                                    "last_scan_at": _now(),
+                                    "last_scan_error": "昵称匹配到多个或零个作者，请在面板里选一个"})
+            rl.line(f"「{self.by_id[sid].get('input')}」需要手动选作者")
+        elif kind == "found" and sid in self.by_id:
+            src = self.by_id[sid]
+            fields: dict[str, Any] = {"last_scan_error": None, "status": "active"}
+            if ev.get("name") and ev["name"] != src.get("name"):
+                fields["name"] = ev["name"]
+            if ev.get("feeds_count") is not None:
+                fields["feeds_count"] = ev["feeds_count"]
+            n = repo.upsert_found(src, ev.get("items") or [], R.NEW)
+            src = repo.patch_source(src["_id"], fields) or {**src, **fields}
+            self.by_id[sid] = src
+            return {"src": src, "n": n, "ev": ev}
+        elif kind == "source_error" and sid in self.by_id:
+            src = self.by_id[sid]
+            fields = {"last_scan_error": ev.get("error")}
+            if not ev.get("transient"):
+                fields["last_scan_at"] = _now()
+            repo.patch_source(src["_id"], fields)
+            rl.line(f"✗ {_label(src)}：{ev.get('error')}")
+            return {"error": True}
+        return None
 
 
 def scan(trigger: str = "manual", source_ids: Optional[list[str]] = None) -> dict:
-    """检测一次。同步执行（调用方放线程里跑）。"""
+    """检测一次：每个作者看最新几页，新作品记为「待筛」。同步执行（调用方放线程里跑）。"""
     repo = get_media_repo()
-    sources = [s for s in repo.list_sources()
-               if s.get("status") != "paused" and (not source_ids or s["_id"] in source_ids)]
+    sources = [s for s in repo.list_sources() if not source_ids or s["_id"] in source_ids]
     if not sources:
-        return {"status": "ok", "new": 0, "note": "没有来源"}
+        return {"status": "ok", "new": 0, "note": "没有作者"}
 
     st = agent.ping(force=True)
     if not st.get("online"):
         if trigger == "auto":
-            logger.info("媒体检测：3060ti 离线，跳过")
-        raise Offline("3060ti 离线")
+            logger.info("媒体检测：执行端离线，跳过")
+        raise Offline(OFFLINE_MSG)
 
     run_id = _start("scan", trigger)
     rl = _RunLog(run_id)
     counts = {"sources": len(sources), "new": 0, "errors": 0}
-    new_by_platform = {"wx": 0, "yt": 0}
-    by_id = {s["_id"]: s for s in sources}
+    notify: dict[str, int] = {}     # 作者名 → 新作品数（只算之前检测过的作者）
+    # 首次检测的作者：她的「新作品」其实是全部历史，不算新、不推送
+    scanned_before = {s["_id"] for s in sources if s.get("last_scan_at")}
     status, error = "ok", None
     try:
+        h = _SourceEvents(repo, sources, rl)
         payload_sources = [{
-            "id": s["_id"], "platform": s["platform"], "key": s.get("key") or "",
-            "input": s.get("input") or "", "name": s.get("name") or "",
-            "mode": s.get("mode"), "baseline_done": bool(s.get("baseline_done")),
-            # 缺字段的老来源按「已补全」算，只有显式切到「全部」时才会被置 False
-            "full_done": bool(s.get("full_done", True)),
-            "known_ids": repo.known_keys(s["_id"]) if s["platform"] == "wx" else [],
+            "id": s["_id"], "key": s.get("key") or "", "input": s.get("input") or "",
+            "name": s.get("name") or "", "known_ids": repo.known_keys(s["_id"]),
         } for s in sources]
         run = agent.AgentRun("scan", {"sources": payload_sources}, idle_timeout=900)
-        _current["agent"] = run
-        rl.line(f"开始检测 {len(sources)} 个来源")
-        for ev in run.events(should_stop=_stop_flag.is_set):
-            kind = ev.get("ev")
-            sid = ev.get("source_id")
-            if kind == "log":
-                rl.line(ev.get("msg", ""))
-            elif kind == "wx_status" and not ev.get("available"):
-                rl.line("⚠ 视频号页面未连接（电脑微信里打开视频号）")
-            elif kind == "resolved" and sid in by_id:
-                new = repo.rekey_source(sid, ev["username"], ev.get("nickname", ""), ev.get("head_url", ""))
-                by_id[new["_id"]] = new
-                by_id[sid] = new
-                rl.line(f"已绑定作者 {ev.get('nickname')}")
-            elif kind == "needs_pick" and sid in by_id:
-                repo.patch_source(sid, {"status": "needs_pick", "candidates": ev.get("candidates") or [],
-                                        "last_scan_at": _now(),
-                                        "last_scan_error": "昵称匹配到多个或零个作者，请在面板里选一个"})
-                rl.line(f"「{by_id[sid].get('input')}」需要手动选作者")
-            elif kind == "found" and sid in by_id:
-                src = by_id[sid]
-                if ev.get("name") and ev["name"] != src.get("name"):
-                    repo.patch_source(src["_id"], {"name": ev["name"]})
-                    src = {**src, "name": ev["name"]}
-                item_status = R.initial_status(src.get("mode") or "new_only", bool(src.get("baseline_done")))
-                n = repo.upsert_found(src, ev.get("items") or [], item_status)
-                n_pending = n if item_status == R.PENDING else 0
-                fields = {"last_scan_at": _now(), "last_scan_error": None,
-                          "last_new_count": n_pending, "baseline_done": True, "status": "active"}
-                if src.get("mode") == "all" and src.get("full_done") is False and ev.get("exhausted"):
-                    fields["full_done"] = True
-                    rl.line(f"{src.get('name') or src.get('input')}：历史作品已补全（共翻 {ev.get('pages')} 页）")
-                repo.patch_source(src["_id"], fields)
-                counts["new"] += n_pending
-                new_by_platform[src["platform"]] += n_pending
-                label = src.get("name") or src.get("input")
-                if item_status == R.SKIPPED and n:
-                    rl.line(f"{label}：首次检测，{n} 个历史作品记为「已跳过」（可手动加回队列）")
-                else:
-                    rl.line(f"{label}：新增 {n_pending}")
-            elif kind == "source_error" and sid in by_id:
+        _current["read"]["agent"] = run
+        rl.line(f"开始检测 {len(sources)} 个作者")
+        for ev in run.events(should_stop=_stop["read"].is_set):
+            r = h.handle(ev)
+            if r and r.get("error"):
                 counts["errors"] += 1
-                src = by_id[sid]
-                fields = {"last_scan_error": ev.get("error")}
-                if not ev.get("transient"):
-                    fields["last_scan_at"] = _now()
-                repo.patch_source(src["_id"], fields)
-                rl.line(f"✗ {src.get('name') or src.get('input')}：{ev.get('error')}")
-            elif kind == "end":
-                status = ev.get("status") or "ok"
-                error = ev.get("error")
+            elif r and "src" in r:
+                src, n = r["src"], r["n"]
+                first = ev.get("source_id") not in scanned_before
+                repo.patch_source(src["_id"], {"last_scan_at": _now(), "last_new_count": n})
+                counts["new"] += n
+                if n and not first:
+                    notify[_label(src)] = notify.get(_label(src), 0) + n
+                rl.line(f"{_label(src)}：新作品 {n}" + ("（首次检测）" if first and n else ""))
+            elif ev.get("ev") == "end":
+                status, error = ev.get("status") or "ok", ev.get("error")
             rl.flush()
-        if _stop_flag.is_set():
+        if _stop["read"].is_set():
             status = "stopped"
     except agent.AgentOffline:
-        status, error = "failed", "3060ti 离线"
+        status, error = "failed", OFFLINE_MSG
     except Exception as e:  # noqa: BLE001
         logger.exception("媒体检测失败")
         status, error = "failed", str(e)[:400]
@@ -238,75 +267,191 @@ def scan(trigger: str = "manual", source_ids: Optional[list[str]] = None) -> dic
         rl.line(f"结束：{status}" + (f"（{error}）" if error else ""))
         rl.flush(force=True)
         repo.finish_run(run_id, status, counts, error)
-        _end()
+        _end("scan")
 
-    if trigger == "auto" and counts["new"] > 0:
-        parts = [f"{label} {new_by_platform[p]}" for p, label in (("wx", "视频号"), ("yt", "YouTube"))
-                 if new_by_platform[p]]
-        _push("有新内容待下载", "、".join(parts) + " 个新条目，开电脑后到面板点「开始下载」")
+    if trigger == "auto" and notify:
+        top = sorted(notify.items(), key=lambda kv: -kv[1])
+        body = "、".join(f"{k} {v}" for k, v in top[:5]) + (f" 等 {len(top)} 位" if len(top) > 5 else "")
+        _push("视频号有新作品", body + "。到面板「筛选作品」里挑")
     return {"status": status, "error": error, **counts}
 
 
+def collect(sid: str, trigger: str = "manual") -> dict:
+    """「筛选作品」的数据准备：把一个作者的全部作品翻一遍，刷新互动数。"""
+    repo = get_media_repo()
+    src = repo.get_source(sid)
+    if not src:
+        raise ValueError("作者不存在")
+    st = agent.ping(force=True)
+    if not st.get("online"):
+        raise Offline(OFFLINE_MSG)
+    run_id = _start("collect", trigger)
+    rl = _RunLog(run_id)
+    counts = {"seen": 0, "new": 0, "pages": 0, "total": src.get("feeds_count")}
+    status, error = "ok", None
+    try:
+        h = _SourceEvents(repo, [src], rl)
+        repo.patch_source(sid, {"collect_run_id": run_id})
+        run = agent.AgentRun("collect", {"source": {
+            "id": src["_id"], "key": src.get("key") or "", "input": src.get("input") or "",
+            "name": src.get("name") or ""}}, idle_timeout=300)
+        _current["read"]["agent"] = run
+        rl.line(f"开始抓取「{_label(src)}」的全部作品")
+        rl.set_current({"source_id": sid, "title": _label(src), "pct": 0})
+        for ev in run.events(should_stop=_stop["read"].is_set):
+            r = h.handle(ev)
+            if r and "src" in r:
+                counts["seen"] += len(ev.get("items") or [])
+                counts["new"] += r["n"]
+                counts["pages"] = ev.get("page") or counts["pages"]
+                total = ev.get("feeds_count") or counts["total"]
+                counts["total"] = total
+                pct = min(99, round(100 * counts["seen"] / total)) if total else None
+                rl.set_current({"source_id": sid, "title": _label(r["src"]), "pct": pct,
+                                "downloaded": counts["seen"], "total": total})
+            elif r and r.get("error"):
+                status = "failed"
+            elif ev.get("ev") == "collected":
+                rl.line(f"共 {ev.get('n')} 个作品，翻了 {ev.get('pages')} 页"
+                        + ("" if ev.get("exhausted") else "（没翻到底，达到页数上限）"))
+                repo.patch_source(h.by_id[sid]["_id"], {"collected_at": _now(), "last_scan_at": _now(),
+                                        "collected_complete": bool(ev.get("exhausted"))})
+            elif ev.get("ev") == "end":
+                status = ev.get("status") if status == "ok" else status
+                error = ev.get("error") or error
+            rl.flush()
+        if _stop["read"].is_set():
+            status = "stopped"
+    except agent.AgentOffline:
+        status, error = "failed", OFFLINE_MSG
+    except Exception as e:  # noqa: BLE001
+        logger.exception("媒体抓取失败")
+        status, error = "failed", str(e)[:400]
+    finally:
+        rl.line(f"结束：{status}" + (f"（{error}）" if error else ""))
+        rl.flush(force=True)
+        repo.finish_run(run_id, status, counts, error)
+        _end("collect")
+    return {"status": status, "error": error, **counts}
+
+
+_HIDE = ("media_url", "decode_key", "preview_spec", "media_url_at")
+
+
+def ranked(sid: str, page: int = 1, size: int = 30) -> dict:
+    """一个作者**待筛**的作品，按「最值得下载」排序分页。
+
+    排序以该作者全部作品为基准（rules.rank_works），再只留状态是 new 的 ——
+    下过的、排队的、忽略的不再出现，但仍参与「这个作者典型作品什么水平」的基准。
+    """
+    repo = get_media_repo()
+    src = repo.get_source(sid)
+    if not src:
+        raise ValueError("作者不存在")
+    works = repo.source_items(sid)
+    ranked_all = R.rank_works(works)
+    todo = [w for w in ranked_all if w.get("status") == R.NEW]
+    by_status: dict[str, int] = {}
+    for w in works:
+        by_status[w.get("status")] = by_status.get(w.get("status"), 0) + 1
+    size = max(5, min(size, 100))
+    page = max(1, page)
+    rows = todo[(page - 1) * size: page * size]
+    for i, w in enumerate(rows):
+        w["rank"] = (page - 1) * size + i + 1
+        w["_id"] = str(w["_id"])
+        w["id"] = w["_id"]
+        w["has_preview"] = (PREVIEW_DIR / f"{w['key']}.webp").exists()
+        for k in _HIDE:
+            w.pop(k, None)
+    return {
+        "source": {k: src.get(k) for k in ("_id", "name", "input", "head_url", "feeds_count",
+                                           "collected_at", "collected_complete", "status")},
+        "items": rows, "total": len(todo), "page": page, "size": size,
+        "counts": by_status, "unscored": sum(1 for w in todo if w.get("score") is None),
+    }
+
+
+def preview(iid: str) -> bytes:
+    """作品的动图预览（animated WebP）。落盘缓存：同一个作品只让执行端跑一次 ffmpeg。"""
+    repo = get_media_repo()
+    it = repo.get_item(iid)
+    if not it:
+        raise ValueError("作品不存在")
+    path = PREVIEW_DIR / f"{it['key']}.webp"
+    if path.exists():
+        return path.read_bytes()
+    fresh_url = it.get("media_url_at") and _aware(it["media_url_at"]) > _now() - MEDIA_URL_TTL
+    payload = {"id": iid, "key": it["key"], "nonce_id": it.get("nonce_id") or "",
+               "duration": it.get("duration")}
+    if fresh_url:
+        payload.update(media_url=it.get("media_url"), decode_key=it.get("decode_key"),
+                       preview_spec=it.get("preview_spec") or "")
+    with _preview_sem:
+        if path.exists():      # 等锁期间别的请求已经生成了
+            return path.read_bytes()
+        evs = agent.run_once("preview", {"item": payload}, timeout=150)
+    ev = next((e for e in evs if e.get("ev") == "preview"), None)
+    end = next((e for e in evs if e.get("ev") == "end"), {})
+    if ev and ev.get("fresh"):
+        f = ev["fresh"]
+        repo.upsert_found({"_id": it["source_id"], "platform": it["platform"],
+                           "name": it.get("source_name")}, [f])
+    if not ev or not ev.get("webp"):
+        raise RuntimeError((ev or {}).get("error") or end.get("error") or "预览生成失败")
+    data = base64.b64decode(ev["webp"])
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    _prune_previews()
+    return data
+
+
+def _prune_previews(keep_days: int = 60) -> None:
+    cutoff = time.time() - keep_days * 86400
+    for f in PREVIEW_DIR.glob("*.webp"):
+        try:
+            if f.stat().st_atime < cutoff and f.stat().st_mtime < cutoff:
+                f.unlink()
+        except OSError:
+            pass
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def download(ids: Optional[list[str]] = None, trigger: str = "manual") -> dict:
+    """下载待下载队列。ids=None 时跑完一批再看队列 —— 下载中途机主又挑了几个，接着下。"""
     repo = get_media_repo()
     items = repo.pending_items(ids)
     if not items:
         return {"status": "ok", "done": 0, "failed": 0, "note": "待下载列表是空的"}
     st = agent.ping(force=True)
     if not st.get("online"):
-        raise Offline("3060ti 离线")
+        raise Offline(OFFLINE_MSG)
     free = st.get("free_gb")
     if free is not None and free < settings.media_min_free_gb:
-        raise ValueError(f"D 盘只剩 {free} GB（下限 {settings.media_min_free_gb:.0f} GB），先腾点地方")
+        raise ValueError(f"执行端磁盘只剩 {free} GB（下限 {settings.media_min_free_gb:.0f} GB），先腾点地方")
 
     run_id = _start("download", trigger)
     rl = _RunLog(run_id)
-    counts = {"total": len(items), "done": 0, "failed": 0}
-    by_id = {it["_id"]: it for it in items}
-    started: set[str] = set()
+    counts = {"total": 0, "done": 0, "failed": 0}
     status, error = "ok", None
     try:
-        repo.set_status(list(by_id), R.DOWNLOADING, only_from=[R.PENDING])
-        payload = [{
-            "id": it["_id"], "platform": it["platform"], "key": it["key"],
-            "nonce_id": it.get("nonce_id") or "", "url": it.get("url") or "",
-            "title": it.get("title") or "", "author": it.get("author") or "",
-            "source_name": it.get("source_name") or "",
-        } for it in items]
-        run = agent.AgentRun("download", {"items": payload}, idle_timeout=1800)
-        _current["agent"] = run
-        rl.line(f"开始下载 {len(items)} 个")
-        for ev in run.events(should_stop=_stop_flag.is_set):
-            kind = ev.get("ev")
-            iid = ev.get("id")
-            it = by_id.get(iid) if iid else None
-            if kind == "log":
-                rl.line(ev.get("msg", ""))
-            elif kind == "item_start" and it:
-                started.add(iid)
-                repo.set_item(iid, {"run_id": run_id, "started_at": _now()}, inc={"attempts": 1})
-                rl.set_current({"id": iid, "title": it.get("title"), "platform": it["platform"], "pct": 0})
-                rl.line(f"↓ {it.get('title', '')[:60]}")
-            elif kind == "progress" and it:
-                prog = {k: ev.get(k) for k in ("pct", "speed", "eta", "downloaded", "total")}
-                rl.set_current({"id": iid, "title": it.get("title"), "platform": it["platform"], **prog})
-            elif kind == "item_done" and it:
-                counts["done"] += 1
-                repo.set_item(iid, {"status": R.DONE, "done_at": _now(), "error": None,
-                                    "file_path": ev.get("path") or "", "file_size": ev.get("size")})
-                rl.line(f"✓ {it.get('title', '')[:60]}" + (f"（{ev['note']}）" if ev.get("note") else ""))
-            elif kind == "item_failed" and it:
-                counts["failed"] += 1
-                repo.set_item(iid, {"status": R.FAILED, "error": ev.get("error")})
-                rl.line(f"✗ {it.get('title', '')[:60]}：{ev.get('error')}")
-            elif kind == "end":
-                status = ev.get("status") or "ok"
-                error = ev.get("error")
-            rl.flush()
-        if _stop_flag.is_set():
+        for _round in range(50):
+            if _round:
+                items = repo.pending_items(None)
+                if not items:
+                    break
+            status = _download_batch(repo, rl, run_id, items, counts)
+            if status != "ok" or ids or _stop["dl"].is_set():
+                break
+        if _stop["dl"].is_set():
             status = "stopped"
     except agent.AgentOffline:
-        status, error = "failed", "3060ti 离线"
+        status, error = "failed", OFFLINE_MSG
     except Exception as e:  # noqa: BLE001
         logger.exception("媒体下载失败")
         status, error = "failed", str(e)[:400]
@@ -319,7 +464,7 @@ def download(ids: Optional[list[str]] = None, trigger: str = "manual") -> dict:
                 + (f"（{error}）" if error else ""))
         rl.flush(force=True)
         repo.finish_run(run_id, status, counts, error)
-        _end()
+        _end("download")
 
     if counts["done"] or counts["failed"]:
         body = f"完成 {counts['done']} 个"
@@ -331,40 +476,73 @@ def download(ids: Optional[list[str]] = None, trigger: str = "manual") -> dict:
     return {"status": status, "error": error, **counts}
 
 
-def stop() -> dict:
-    """停止当前任务：本地断 ssh + 远端 stop 双保险。"""
-    _stop_flag.set()
-    run = _current.get("agent")
+def _download_batch(repo, rl: _RunLog, run_id: str, items: list[dict], counts: dict) -> str:
+    by_id = {it["_id"]: it for it in items}
+    counts["total"] += len(items)
+    repo.set_status(list(by_id), R.DOWNLOADING, only_from=[R.PENDING])
+    payload = [{
+        "id": it["_id"], "key": it["key"], "nonce_id": it.get("nonce_id") or "",
+        "title": it.get("title") or "", "author": it.get("author") or "",
+        "source_name": it.get("source_name") or "",
+    } for it in items]
+    run = agent.AgentRun("download", {"items": payload}, idle_timeout=1800)
+    _current["dl"]["agent"] = run
+    rl.line(f"开始下载 {len(items)} 个")
+    status = "ok"
+    for ev in run.events(should_stop=_stop["dl"].is_set):
+        kind = ev.get("ev")
+        iid = ev.get("id")
+        it = by_id.get(iid) if iid else None
+        if kind == "log":
+            rl.line(ev.get("msg", ""))
+        elif kind == "item_start" and it:
+            repo.set_item(iid, {"run_id": run_id, "started_at": _now()}, inc={"attempts": 1})
+            rl.set_current({"id": iid, "title": it.get("title"), "pct": 0})
+            rl.line(f"↓ {it.get('title', '')[:60]}")
+        elif kind == "progress" and it:
+            prog = {k: ev.get(k) for k in ("pct", "speed", "eta", "downloaded", "total")}
+            rl.set_current({"id": iid, "title": it.get("title"), **prog})
+        elif kind == "item_done" and it:
+            counts["done"] += 1
+            repo.set_item(iid, {"status": R.DONE, "done_at": _now(), "error": None,
+                                "file_path": ev.get("path") or "", "file_size": ev.get("size")})
+            rl.line(f"✓ {it.get('title', '')[:60]}")
+        elif kind == "item_failed" and it:
+            counts["failed"] += 1
+            repo.set_item(iid, {"status": R.FAILED, "error": ev.get("error")})
+            rl.line(f"✗ {it.get('title', '')[:60]}：{ev.get('error')}")
+        elif kind == "end":
+            status = ev.get("status") or "ok"
+            if ev.get("error"):
+                rl.line(f"agent：{ev['error']}")
+        rl.flush()
+    return status
+
+
+def stop(lane: Optional[str] = None) -> dict:
+    """停止：本地断 ssh + 远端 stop 双保险。lane 为空 = 两条都停。"""
+    lanes = [lane] if lane in LANES else list(LANES)
+    for ln in lanes:
+        _stop[ln].set()
     msgs = []
     try:
-        evs = agent.stop_remote()
+        evs = agent.stop_remote(lane if lane in LANES else None)
         msgs = [e.get("msg") for e in evs if e.get("ev") == "log"]
     except agent.AgentOffline:
-        msgs = ["3060ti 离线"]
+        msgs = [OFFLINE_MSG]
     except Exception as e:  # noqa: BLE001
         msgs = [f"远端停止失败：{e}"]
-    if run is not None:
-        run.kill()
-    return {"ok": True, "busy": is_busy(), "messages": msgs}
+    for ln in lanes:
+        run = _current[ln].get("agent")
+        if run is not None:
+            run.kill()
+    return {"ok": True, "busy": {ln: is_busy(ln) for ln in LANES}, "messages": msgs}
 
 
-def update_tools() -> dict:
-    if not _lock.acquire(blocking=False):
-        raise Busy("已有任务在跑")
-    try:
-        agent.push_agent()
-        evs = agent.run_once("update_tools", timeout=700)
-        end = next((e for e in evs if e.get("ev") == "end"), {})
-        return {"status": end.get("status"), "messages": [e.get("msg") for e in evs if e.get("ev") == "log"]}
-    finally:
-        agent.invalidate_ping()
-        _lock.release()
-
-
-def run_in_background(fn, *args, **kwargs) -> None:
-    """路由里用：先在调用线程抢锁失败就立刻报 Busy，抢到了再交给后台线程。"""
-    if is_busy():
-        raise Busy("已有任务在跑")
+def run_in_background(kind: str, fn, *args, **kwargs) -> None:
+    """路由里用：车道忙就立刻报 Busy（不必等 ssh），否则交给后台线程。"""
+    if is_busy(KIND_LANE[kind]):
+        raise Busy("已有下载在跑" if KIND_LANE[kind] == "dl" else "已有检测 / 筛选在跑")
 
     def _target():
         try:
@@ -379,6 +557,9 @@ def run_in_background(fn, *args, **kwargs) -> None:
 
 def recover_on_startup() -> None:
     repo = get_media_repo()
+    mig = repo.migrate()
+    if any(mig.values()):
+        logger.info("媒体下载数据迁移：%s", mig)
     n_runs = repo.interrupt_running("myspider 重启，运行被中断")
     n_items = repo.reset_downloading("myspider 重启，下载被中断")
     if n_runs or n_items:
@@ -393,16 +574,19 @@ async def scheduled_scan() -> None:
     except Offline:
         return
     except Busy:
-        logger.info("媒体检测：已有任务在跑，本轮跳过")
+        logger.info("媒体检测：已有检测 / 筛选在跑，本轮跳过")
 
 
 def status() -> dict:
     repo = get_media_repo()
-    running = repo.running_run()
+    runs = repo.running_runs()
+    by_lane = {ln: None for ln in LANES}
+    for r in runs:
+        by_lane[KIND_LANE.get(r.get("kind"), "read")] = _jsonable(r)
     return {
         "agent": agent.ping(),
-        "busy": is_busy(),
-        "run": _jsonable(running) if running else None,
+        "busy": {ln: is_busy(ln) for ln in LANES},
+        "runs": by_lane,
         "counts": repo.count_by_status(),
         "scan_interval_minutes": settings.media_scan_interval_minutes,
     }
@@ -411,7 +595,7 @@ def status() -> dict:
 def _push(title: str, body: str) -> None:
     from app.core.push import PushServiceError, send_note
     try:
-        # low：路过看见就行。动作是「开电脑点按钮」，不急，也不值得响
+        # low：路过看见就行。动作是「开电脑去筛 / 去看」，不急，也不值得响
         send_note(title, body, topic=settings.media_ntfy_topic, priority="low",
                   tags=["arrow_down"], click_url=settings.public_url("/dashboard/media"))
     except PushServiceError as e:

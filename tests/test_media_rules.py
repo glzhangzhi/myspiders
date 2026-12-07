@@ -1,11 +1,11 @@
-"""媒体下载：来源输入识别 + 新条目分档 + 「检测不覆盖已有状态」。
+"""视频号下载：输入识别 + 「最值得下载」排序 + 「检测不覆盖已有状态」。
 
     .venv/bin/pytest tests/test_media_rules.py -v
 """
 
 from __future__ import annotations
 
-import pytest
+from datetime import datetime, timedelta, timezone
 
 from app.features.media import rules as R
 
@@ -26,40 +26,8 @@ def test_wx_rejects_links():
     assert R.parse_source_input("wx", "https://weixin.qq.com/sph/AbC").error
 
 
-@pytest.mark.parametrize("raw,lid", [
-    ("https://www.youtube.com/watch?v=0rB8vx8jBEM&list=PLCBTT_1tcrlUxyz", "PLCBTT_1tcrlUxyz"),
-    ("https://www.youtube.com/playlist?list=PLabc-DEF_123", "PLabc-DEF_123"),
-    ("youtube.com/playlist?list=PLabc", "PLabc"),
-    ("https://youtu.be/0rB8vx8jBEM?list=PLq", "PLq"),
-    ("https://m.youtube.com/watch?list=PLm&v=x&index=3", "PLm"),
-    ("PLCBTT_1tcrlU", "PLCBTT_1tcrlU"),
-    ("LL", "LL"),
-])
-def test_yt_list_id_extracted(raw, lid):
-    p = R.parse_source_input("yt", raw)
-    assert not p.error and p.key == lid
-    assert p.input == f"https://www.youtube.com/playlist?list={lid}"
-
-
-def test_yt_without_list_rejected():
-    assert R.parse_source_input("yt", "https://www.youtube.com/watch?v=0rB8vx8jBEM").error
-
-
-def test_yt_mix_rejected():
-    """RD… 是 YouTube 自动生成的合辑，每次打开内容都不同，当下载清单会无限冒新条目。"""
-    assert R.parse_source_input("yt", "https://www.youtube.com/watch?v=x&list=RDx").error
-
-
-# ── 新条目分档 ───────────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("mode,baseline,expected", [
-    ("all", False, "pending"),
-    ("all", True, "pending"),
-    ("new_only", False, "skipped"),   # 首次检测：作者的历史作品不进队列
-    ("new_only", True, "pending"),    # 之后出现的才是「更新」
-])
-def test_initial_status(mode, baseline, expected):
-    assert R.initial_status(mode, baseline) == expected
+def test_non_wx_platform_rejected():
+    assert R.parse_source_input("yt", "https://www.youtube.com/playlist?list=PLx").error
 
 
 # ── 昵称匹配 ─────────────────────────────────────────────────────────────
@@ -103,22 +71,100 @@ def _repo_with_fake():
 
 
 def test_rescan_never_resets_status():
+    """机主下过的、忽略的，再被检测 / 抓取看到也不能打回「待筛」—— 那等于又进排序。"""
     repo = _repo_with_fake()
-    src = {"_id": "yt:PLx", "platform": "yt", "name": "收藏"}
-    found = [{"key": "v1", "title": "t1"}, {"key": "v2", "title": "t2"}]
-    assert repo.upsert_found(src, found, "pending") == 2
-    repo.items.docs["yt:v1"]["status"] = "done"
-    repo.items.docs["yt:v2"]["status"] = "skipped"
-    # 再检测一次（比如标题改了）：只刷元数据，状态不动，也不算新增
-    n = repo.upsert_found(src, [{"key": "v1", "title": "t1-new"}, {"key": "v2", "title": "t2"},
-                                {"key": "v3", "title": "t3"}], "pending")
+    src = {"_id": "wx:a", "platform": "wx", "name": "作者"}
+    found = [{"key": "v1", "title": "t1", "like_count": 1}, {"key": "v2", "title": "t2"}]
+    assert repo.upsert_found(src, found) == 2
+    assert repo.items.docs["wx:v1"]["status"] == R.NEW
+    repo.items.docs["wx:v1"]["status"] = R.DONE
+    repo.items.docs["wx:v2"]["status"] = R.IGNORED
+    n = repo.upsert_found(src, [{"key": "v1", "title": "t1-new", "like_count": 9}, {"key": "v2", "title": "t2"},
+                                {"key": "v3", "title": "t3"}])
     assert n == 1
-    assert repo.items.docs["yt:v1"]["status"] == "done"
-    assert repo.items.docs["yt:v1"]["title"] == "t1-new"
-    assert repo.items.docs["yt:v2"]["status"] == "skipped"
-    assert repo.items.docs["yt:v3"]["status"] == "pending"
+    assert repo.items.docs["wx:v1"]["status"] == R.DONE
+    assert repo.items.docs["wx:v1"]["title"] == "t1-new" and repo.items.docs["wx:v1"]["like_count"] == 9
+    assert repo.items.docs["wx:v2"]["status"] == R.IGNORED
+    assert repo.items.docs["wx:v3"]["status"] == R.NEW
+
+
+def test_missing_stats_do_not_overwrite():
+    repo = _repo_with_fake()
+    src = {"_id": "wx:a", "platform": "wx"}
+    repo.upsert_found(src, [{"key": "v1", "like_count": 50, "fav_count": 7}])
+    repo.upsert_found(src, [{"key": "v1", "like_count": None}])
+    assert repo.items.docs["wx:v1"]["like_count"] == 50 and repo.items.docs["wx:v1"]["fav_count"] == 7
 
 
 def test_upsert_ignores_items_without_key():
     repo = _repo_with_fake()
-    assert repo.upsert_found({"_id": "wx:a", "platform": "wx"}, [{"key": ""}, {}], "pending") == 0
+    assert repo.upsert_found({"_id": "wx:a", "platform": "wx"}, [{"key": ""}, {}]) == 0
+
+
+# ── 「最值得下载」───────────────────────────────────────────────────────────
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def _w(key, like=0, fav=0, fwd=0, cmt=0, days=100, status=R.NEW):
+    return {"_id": f"wx:{key}", "key": key, "status": status, "like_count": like, "fav_count": fav,
+            "forward_count": fwd, "comment_count": cmt, "published_at": NOW - timedelta(days=days)}
+
+
+def _order(ws):
+    return [w["key"] for w in R.rank_works(ws, NOW)]
+
+
+def test_more_engagement_ranks_higher():
+    ws = [_w("low", 10, 10, 10, 10), _w("high", 1000, 1000, 1000, 100), _w("mid", 100, 100, 100, 10)]
+    assert _order(ws) == ["high", "mid", "low"]
+
+
+def test_one_viral_number_does_not_dominate():
+    """log 尺度：只有点赞爆、其余平平的，不该压过四项都高一个量级的。"""
+    ws = [_w("likes_only", like=100000, fav=10, fwd=10, cmt=10),
+          _w("all_round", like=2000, fav=2000, fwd=2000, cmt=200),
+          _w("base", 100, 100, 100, 10)]
+    assert _order(ws)[0] == "all_round"
+
+
+def test_recency_breaks_ties():
+    ws = [_w("old", 100, 100, 100, 10, days=900), _w("new", 100, 100, 100, 10, days=30)]
+    assert _order(ws) == ["new", "old"]
+
+
+def test_young_video_not_penalised():
+    """发布 1 天、互动已有老作品的一半 —— 长满一周会更高，不该排在老作品后面。"""
+    ws = [_w("day1", 500, 500, 500, 50, days=1), _w("old", 1000, 1000, 1000, 100, days=200)]
+    assert _order(ws)[0] == "day1"
+
+
+def test_score_is_percentile_within_author():
+    ws = [_w(str(i), like=10 * (i + 1), fav=10 * (i + 1), fwd=10 * (i + 1)) for i in range(10)]
+    r = R.rank_works(ws, NOW)
+    assert r[0]["score"] > 90 and r[-1]["score"] < 10
+    assert all(0 <= x["score"] <= 100 for x in r)
+    assert r[0]["boost"] > 1 > r[-1]["boost"]
+
+
+def test_baseline_uses_all_statuses():
+    """下载 / 忽略一批后，剩下作品的分数不能漂：基准是作者的全部作品。"""
+    ws = [_w(str(i), like=10 * (i + 1), fav=10 * (i + 1)) for i in range(10)]
+    before = {w["key"]: w["score"] for w in R.rank_works(ws, NOW)}
+    for w in ws[5:]:
+        w["status"] = R.DONE
+    after = {w["key"]: w["score"] for w in R.rank_works(ws, NOW)}
+    assert before == after
+
+
+def test_works_without_stats_go_last():
+    ws = [{"_id": "wx:x", "key": "x", "status": R.NEW, "published_at": NOW}, _w("a", 1, 1, 1, 1)]
+    r = R.rank_works(ws, NOW)
+    assert [w["key"] for w in r] == ["a", "x"] and r[1]["score"] is None
+
+
+def test_empty_and_naive_datetimes():
+    assert R.rank_works([], NOW) == []
+    w = _w("a", 5, 5, 5, 5)
+    w["published_at"] = w["published_at"].replace(tzinfo=None)  # Mongo 读出来是 naive UTC
+    assert R.rank_works([w], NOW)[0]["score"] == 50

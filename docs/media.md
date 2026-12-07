@@ -1,123 +1,182 @@
-# 媒体下载（视频号作者 + YouTube 列表）
+# 视频号下载
 
-面板「收藏 → 📥 下载」。手动添加视频号作者 / YouTube 播放列表 → 检测到新条目进「待下载」→
-电脑开着时点「开始下载」→ 文件落到 3060ti 的 D 盘。
+面板「收藏 → 📥 下载」。添加视频号作者 → 点「筛选作品」，把 TA 的全部作品按互动数据排出
+「最值得下载」→ 勾选「下载所选」或「忽略所选」→ 文件落到执行端的 `~/Videos/视频号/<作者>/`。
+
+**执行端** = 一台开着电脑微信的 Linux 桌面（Ubuntu），服务器 ssh 过去指挥它。具体主机写在 `.env`
+的 `MEDIA_AGENT_HOST`，代码和文档里不出现。
 
 ## 架构
 
 ```
-面板 ─> free-arm myspider ─ssh wsl-3060ti─> /root/media-agent/agent.py（WSL，纯标准库）
-                                           ├─ http://127.0.0.1:2022  ltaoo/wx_channels_download（Windows，视频号）
-                                           └─ yt-dlp(venv) + ffmpeg + deno → /mnt/d/Downloads/YouTube
+面板 ─> 服务器 myspider ─ssh─> ~/.local/share/media-agent/agent.py（执行端，纯标准库）
+                              ├─ http://127.0.0.1:2022  ltaoo/wx_channels_download（用户级 systemd 服务）
+                              └─ ffmpeg（只做预览动图）
 ```
 
 | 组件 | 在哪 | 说明 |
 |---|---|---|
-| `app/features/media/service.py` | free-arm | 编排：检测 / 下载 / 停止，全局非阻塞锁 |
-| `app/features/media/agent_client.py` | free-arm | ssh 传输；每次长任务前把 agent **推过去覆盖** |
-| `app/features/media/rules.py` | free-arm | 纯规则：来源输入识别、新条目分档 |
-| `app/features/media/repo.py` | free-arm | `media_sources` / `media_items` / `media_runs` |
-| `deploy/win-media/media_agent.py` | 仓库 → 3060ti | 唯一一份。那边的 `/root/media-agent/agent.py` 只是缓存 |
-| `deploy/win-media/setup_media_agent.sh` | 3060ti | 一次性环境准备（幂等） |
+| `app/features/media/service.py` | 服务器 | 编排：检测 / 抓取 / 预览 / 下载 / 停止；read、dl 两条车道各一把非阻塞锁 |
+| `app/features/media/agent_client.py` | 服务器 | ssh 传输；每次长任务前把 agent **推过去覆盖** |
+| `app/features/media/rules.py` | 服务器 | 纯规则：输入识别、**排序**（`rank_works`）、状态集合 |
+| `app/features/media/repo.py` | 服务器 | `media_sources` / `media_items` / `media_runs`；`migrate()` 启动时跑 |
+| `deploy/media-agent/media_agent.py` | 仓库 → 执行端 | 唯一一份。那边的 `agent.py` 只是缓存 |
+| `deploy/media-agent/setup_media_agent.sh` | 执行端 | 一次性环境准备（幂等、**不要 sudo**） |
 
-**为什么检测只在电脑开着时发生**：视频号没有对外接口能列出某个作者的作品。
-wechat-mp-tools 和它的上游 ltaoo 都是让电脑版微信打开视频号页面，再借那个页面的登录态调
-`finderUserPage`。服务器自己做不到，所以 free-arm 每 30 分钟 ssh 过去问一次，
+**为什么检测只在执行端开着时发生**：视频号没有对外接口能列出某个作者的作品。ltaoo 让电脑版微信
+打开视频号页面，再借那个页面的登录态调接口。服务器自己做不到，所以每 30 分钟 ssh 过去问一次，
 **连不上就静默跳过**（关机是常态，不是故障，不推送、不报红）。
 
-**为什么用 ltaoo 而不是 x554960766/wechat-mp-tools**：后者是前者的移植，但把程序化调用的
-WebSocket 客户端注释掉了（`utils.js` 末尾 `// ws_client$.methods.connect_local_ws();`），
-只能在微信页面里手动点「同步作者」。ltaoo 有完整的本地 HTTP API（`/api/channels/*`、
-`/api/v1/download_task/*`，OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做。
+**为什么用 ltaoo**：有完整的本地 HTTP API（`/api/channels/*`、`/api/v1/download_task/*`，
+OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；有 Linux 版。
 
-**为什么 YouTube 用 WSL 里的 yt-dlp**：Windows 侧那个 `yt-dlp.exe`（YtGui 用的）旁边没有
-ffmpeg，最高只能拿到 ~720p 的合流格式。WSL 里 apt 装 ffmpeg 一行完事，路径编码也可控。
-下载时碎片写在 ext4 的 `/root/media-agent/tmp/yt`，合并完才搬到 `/mnt/d`（9p 上大量小写入很慢）。
+## 一次性准备（执行端）
 
-## 一次性准备
+1. 在服务器上：`ssh <执行端> 'bash -s' < deploy/media-agent/setup_media_agent.sh`。
+   全程用户级：下载器放 `~/.local/share/media-agent/`，用户级 systemd 服务 `wx-channels-dl`；
+   **不改系统代理、不往系统信任库装证书**（执行端可能是公司电脑，没有 sudo，也不该动全局网络）。
+2. 重启电脑微信并打开一次视频号，面板顶栏「视频号页面已连接」变绿即可。
+3. 手机订阅 ntfy topic `<前缀>media`（已在盯的作者出新作品、一批下载结束，都是 low）。
 
-1. 环境（我已跑过；重跑无副作用）：
-   `ssh wsl-3060ti 'bash -s' < deploy/win-media/setup_media_agent.sh`
-2. **机主手动**：在 3060ti 上双击
-   `%LOCALAPPDATA%\wx_video_download\wx_video_download.exe`
-   （脚本已校验 sha256 后放好 safe 版，版本见脚本里的 `VER`）。首次会装根证书、设系统代理（弹 UAC）。
-   建议把它的快捷方式放进 `shell:startup` 开机自启。
-3. **机主手动**：YouTube 私人列表要 cookies。当前的
-   `C:\Users\Administrator\Downloads\cookies.txt` **没有登录 cookie**（缺 `SID`/`LOGIN_INFO`，
-   2026-11-01 实测连「喜欢的视频」都读不到）。用浏览器**无痕窗口**登录 YouTube →
-   扩展「Get cookies.txt LOCALLY」导出 → 覆盖该文件 → 关掉无痕窗口
-   （不关的话浏览器会轮换 cookie，导出的那份很快失效）。面板顶栏会显示「cookies 未登录」直到修好。
-4. 手机订阅 ntfy topic `<前缀>media`（只有自动检测发现新东西、下载批次结束会推，都是 low）。
+### 只代理微信域名，不碰别的流量
 
-## 每次开机
+ltaoo 要做中间人才能往视频号页面里注入脚本。默认做法是设系统代理 + 装根 CA，影响整台机器。
+这里改成两件事：
 
-- YouTube：什么都不用做。
-- 视频号：确认 wx_video_download 在跑，并**在电脑微信里打开视频号**（任意页面）。
-  面板顶栏「视频号页面已连接」变绿才能检测/下载视频号；没连上时 YouTube 部分照常进行。
+- **PAC**（`wx.pac`，GNOME `org.gnome.system.proxy` mode=auto）：只有 `channels.weixin.qq.com`
+  与 `res.wx.qq.com` 走 `127.0.0.1:2023`，其余直连；后面跟 `; DIRECT`，下载器没在跑时自动退回直连。
+- **名称受限 CA**：自建根证书带 `nameConstraints=permitted;DNS:qq.com,.qq.com` 和 `pathlen:0`，
+  只装进用户级 NSS 库（`~/.pki/nssdb`，trust `C,,`）。就算私钥泄露，也只能冒充 qq.com。
+  ltaoo 的 `proxy.system=false`、`skipInstallRootCert=true`、`cert.*` 指向这张证书。
+
+撤销：
+
+```
+gsettings set org.gnome.system.proxy mode none
+certutil -D -n "media-agent wx qq-only CA" -d sql:$HOME/.pki/nssdb
+systemctl --user disable --now wx-channels-dl
+```
+
+## 作品状态
+
+| 状态 | 含义 | 进入排序？ |
+|---|---|---|
+| `new` 待筛 | 检测 / 抓取发现，还没表态 | **是** |
+| `pending` 待下载 | 机主选了「下载」 | 否 |
+| `downloading` / `done` / `failed` | 下载过程 | 否 |
+| `ignored` 已忽略 | 机主选了「忽略」 | 否（队列「已忽略」里可恢复 → 回到待筛） |
+
+- **只有 `new` 出现在「筛选作品」里**：表过态（下载 / 忽略）的作品下次不再进入排序——机主说的
+  「看了前 2 页、下 5 个、忽略 3 个，下次这 8 个不应该再出现」。
+- **但排序的基准用该作者的全部作品**（含已下载、已忽略）：分数是「在这个作者全部作品里的百分位」，
+  如果只拿剩下的算，每挑走一批，剩下的分数就整体上浮，同一个作品今天 40 分、明天 70 分。
+- **检测和抓取都不会自动加入下载队列**，下什么永远由机主挑。检测只把新作品记为「待筛」，
+  已检测过的作者有新作品才推一条 low（新加的作者第一次检测到的是历史作品，不推）。
+- **检测 / 抓取不改已有作品的状态**（`$setOnInsert`），只刷新标题、封面、互动数。
+  互动数缺失（`None`）时不覆盖旧值，否则一次接口缺字段就把排名打到底。
+- **删作者不删已下载 / 已忽略记录**（那是「表过态」的凭据：以后再加回来，它们也不会重新冒出来）。
+- 队列「清空」= 待下载全部退回待筛，不是忽略。
+
+## 排序：「最值得下载」（`rules.rank_works`）
+
+四项互动加发布时间：
+
+| 项 | 权重 | 字段 | 说明 |
+|---|---|---|---|
+| 转发 | .30 | `forwardCount` | 最强的「值得留」信号 |
+| ❤ 推荐 | .30 | `favCount` | 视频号的「推荐」，通常是四项里最大的数 |
+| 👍 赞 | .25 | `likeCount` | |
+| 评论 | .15 | `commentCount` | 争议内容评论也多，权重最低 |
+| 新近 | .30 | `createtime` | 一年内线性衰减 |
+
+- 每项取 `log1p`：一条爆款的点赞是常见作品的 100 倍，线性加权会让单项碾压一切。
+- **按作品年龄修正**：发布不到 7 天的作品，互动还在涨，按 `sqrt(年龄/7天)` 外推，避免新作品永远排在底部。
+- 每项减去**该作者的中位数**：比较的是「这条在 TA 的作品里算不算好」，不同作者的粉丝量不在一个量级。
+- 结果 `score` = 百分位（0–100），`boost` = `exp(eng)`，约等于「互动是 TA 典型作品的几倍」。
+  没有互动数据的作品排最后、`score=None`（一般是还没抓过）。
+
+### 抓取（「筛选作品」）
+
+打开一个作者时先显示库里已有的排序（立即可挑），同时让执行端把 TA 的全部作品翻一遍刷新互动数
+（`collect`，6 小时内抓过就不自动重抓，面板有「重新抓取」）。每页 15 个、间隔 ≥1.2 秒，
+一页一个 `found` 事件边翻边落库，面板每 8 秒刷新一次排序。上限 200 页（3000 个作品）。
+
+## 预览动图
+
+ffmpeg 从视频的 10% / 35% / 60% / 85% 处各取 1 秒（8 秒以下的只取开头），8fps、宽 240，
+拼成 animated WebP（同等观感约是 GIF 的 1/10，实测约 160KB、1.6 秒生成）。
+
+- 视频流走 ltaoo 的 `/play?url=<url+urlToken+&X-snsvideoflag=<最小规格>>&key=<decodeKey>`，
+  它边下边解密；ffmpeg 用 `-ss` 定位只读需要的那几段，不下载整片。
+- CDN 链接约 48 小时有效：库里的超过 40 小时就让 agent 先重取 `feed/profile`，新链接存回库。
+- 服务器缓存在 `app/data/media_preview/<key>.webp`（已 gitignore，60 天没访问的清掉）。
+- 旧页面的 `api()` 靠 `x-token` 头鉴权，`<img src>` 带不上头，所以接口回 base64，前端拼 `data:` URL。
+- 封面图加 `referrerpolicy="no-referrer"` 才能直接从微信 CDN 加载。
+- 同时最多 2 个预览在生成（悬停扫一排会连发）。
+
+## 两条车道
+
+- **read**：定时检测（每个作者看最新 3 页，本页已知 >3 个就停）+ 抓取。
+- **dl**：下载。
+
+两条可以同时跑：一边下载，一边筛下一个作者。服务器侧各一把非阻塞锁（立刻回 409），执行端各一个
+pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还没断干净时的重入）。
+预览是短命令，不占车道。下载跑完一批会再看一眼队列，途中新挑的接着下。
 
 ## 规则
 
-- **来源模式**：YouTube 列表默认「全部」（列表本身就是下载清单）；视频号作者默认「仅新作」——
-  首次检测只看第一页并把已有作品记为「已跳过」，之后出现的才进待下载。来源上的
-  「补下历史」可把跳过的全部加回队列；「切换模式」改成「全部」后下次检测会翻最多 50 页。
 - **翻页判据不能是「遇到已知就停」**：作者置顶的老视频排在第一页最前面，碰到它就停会让新作品
-  永远检测不到。判据是「本页里已知的 ≤3 个才继续翻」（`should_continue_paging`）。
+  永远检测不到。判据是「本页里已知的 ≤3 个才继续翻」（`should_continue_paging`）。抓取不用这个判据，翻到底。
 - **昵称只在完全一致且唯一时自动绑定**：搜「龙虾」会回来一串相似昵称，模糊匹配会静默盯错人。
-  否则来源进 `needs_pick`，面板里点选。
-- **检测不改已有条目的状态**（`$setOnInsert`）；**删来源不删已完成记录**（那是「下过了」的凭据）。
-- **队列「清空」= 移到已跳过，不删**：删掉的条目下次检测会被当成新条目重新插入成待下载，清空等于没清。
-  有筛选词时只清筛选出来的。「最近运行」的清空是真删，但保留进行中的那条（进度与停止靠它）。
-- **视频号下载前先重新取 feed/profile**：检测时拿到的 CDN 链接带 token，会过期。
-- YouTube 另有 `/mnt/d/Downloads/YouTube/.archive.txt`（yt-dlp 的下载存档）兜底防重复。
-  面板上「重下」一个已完成的 YouTube 条目时，要先删掉 archive 里那一行才会真的重下。
-- 画质：分辨率优先，同分辨率偏好 H.264+AAC（Windows 自带播放器对 AV1/Opus 支持参差）；
-  4K 只有 VP9/AV1，照样拿最高。
-
-## YouTube 登录凭据（2026-11-02）
-
-Chrome 导出的 cookies.txt **约半小时就失效**（06:57 导出 → 07:15 还能下年龄限制视频 → 07:35
-"cookies are no longer valid"），Chrome 新版频繁轮换 Google 登录 cookie，导出的只是一张快照。
-agent 现在**优先直接读 Firefox 的 cookie 库**（`--cookies-from-browser firefox:<profile>`，
-从 `/mnt/c/Users/*/AppData/Roaming/Mozilla/Firefox/Profiles/*/cookies.sqlite` 自动找登录过 YouTube 的那个）；
-Firefox 的库不加密，WSL 里能直接读（Chrome 是 App-Bound 加密，读不了）。找不到才退回 cookies.txt，
-且**每次从原件重拷**——持久保留副本会被失效时 yt-dlp 写回的「删掉 SID」永久弄残。
-面板的登录状态看「最近一次真实请求的结果」（`yt_cookie_state.json`），不再只看文件里有没有登录字段。
+  否则作者进 `needs_pick`，面板里点选。
+- **下载前先重新取 `feed/profile`**：检测时拿到的 CDN 链接带 token，会过期。
+- 文件放 `~/Videos/视频号/<作者名>/`（`MEDIA_WX_ROOT` 可改）。
 
 ## 停止 / 断线
 
-- 「停止」= 远端 `agent.py stop`（SIGTERM → 杀 yt-dlp **进程组** + 暂停进行中的 ltaoo 任务）
-  + 本地断 ssh。没下完的条目退回「待下载」。
+- 「停止」按车道：远端 `agent.py stop`（SIGTERM → 杀 ffmpeg 进程组 + 暂停进行中的 ltaoo 任务）
+  + 本地断 ssh。没下完的作品退回「待下载」；抓取停下时已翻到的作品保留。
 - ssh 断了（电脑睡眠、服务器重启）：不带 tty 的 ssh 会话断开时远端**不一定**收到 SIGHUP，
-  所以 agent 另有两道：stdout 断管即停、父进程（sshd 会话）消失即停。2026-11-01 实测
-  断 ssh 后远端无残留进程。
-- myspider 重启：`recover_on_startup()` 把 downloading 打回 pending、running 的运行记 interrupted。
+  所以 agent 另有两道：stdout 断管即停、父进程（sshd 会话）消失即停。
+- myspider 重启：`recover_on_startup()` 先跑 `migrate()`（幂等），再把 downloading 打回 pending、
+  running 的运行记 interrupted。
 
 ## 排查
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 顶栏「离线」 | 3060ti 关机/睡眠，或 WSL 没被 `\DSH-WSL-Boot` 钉住。`ssh wsl-3060ti true` 试试 |
-| 「下载器未运行」 | wx_video_download.exe 没开 |
-| 「视频号页面未连接」 | 电脑微信里打开视频号；还不行就重启 wx_video_download 并确认系统代理是它的 2023 端口 |
-| YouTube「The playlist does not exist」 | 私人列表 + cookies 无效（见准备第 3 步），或 list id 抄错 |
-| YouTube「Sign in to confirm you're not a bot」 | 同上，换新 cookies；或点「更新 yt-dlp」 |
-| 视频号窗口一直载入不出来 / 拉关注报 `WXU.API4.finderGetFollowList is not a function` | 微信更新后 ltaoo 注入脚本失配（2026-11-06 那次由 v261106 修复）。去 [ltaoo releases](https://github.com/ltaoo/wx_channels_download/releases) 换新 exe：把正在跑的 exe 改名备份、放新的、重启它并重开视频号窗口；同步改 `setup_media_agent.sh` 的 `VER` |
-| 启动报 `bind: An attempt was made to access a socket in a way forbidden` | 2022/2023 落进 winnat 的保留段（`netsh int ipv4 show excludedportrange protocol=tcp`）。根因是 TCP 动态端口范围被改到 1024 起，管理员下改回 `start=49152 num=16384` 并重启 winnat |
+| 顶栏「离线」 | 执行端关机 / 睡眠，或 ssh 不通 |
+| 「下载器未运行」 | `systemctl --user status wx-channels-dl`；`journalctl --user -u wx-channels-dl` |
+| 「视频号页面未连接」 | 电脑微信里打开视频号。还不行：`gsettings get org.gnome.system.proxy mode` 应为 `'auto'`，且微信是在设 PAC **之后**启动的 |
+| 视频号页面证书报错 | 用户 NSS 库里没有那张 CA：`certutil -L -d sql:$HOME/.pki/nssdb` |
+| 拉关注报 `WXU.API4.finderGetFollowList is not a function` | 微信更新后 ltaoo 注入脚本失配。去 [ltaoo releases](https://github.com/ltaoo/wx_channels_download/releases) 换新版，改 `setup_media_agent.sh` 的 `VER`/`SHA`，删掉旧二进制重跑脚本 |
+| 预览失败 | 执行端缺 ffmpeg；或作品已被删除 |
 | 视频号任务长时间没进展 | ltaoo 任务 30 分钟无进展会被判失败，面板「全部重试」即可 |
 
-## 真机校准（2026-11-01 已做）
+## 历史
 
-用 ltaoo v260907 + 机主的微信实测（2026-11-09 已升到 v261106，API 无破坏性变化），样本存为 `tests/fixtures/media/real_*.json`：
+- 2026-12：执行端从 Windows（WSL + Windows 版 ltaoo）换到 Linux 桌面；删掉 YouTube 播放列表下载
+  与「仅新作 / 全部」模式、自动入队、补下历史、暂停；改成「筛选作品」+ 排序 + 预览。
+  启动时 `migrate()`：`skipped` → `new`，删掉 YouTube 的来源和条目，去掉来源上的 mode / baseline 字段。
+
+## 真机校准
+
+用 ltaoo + 机主的微信实测，样本存为 `tests/fixtures/media/real_*.json`：
 
 - **微信搜索（`contact/search`）不可用**：一直回 `-70003 JSAPI_JSONPARSE_FAILED`
   （`H5ExtTransfer:fail` / `resp mmpkg invalid`），是微信那边的问题、换关键词也一样。
   所以 agent 在搜索失败时**退回到「在我关注的作者里按昵称找」**（`follow/list`，每页 20，
-  实测 215 个约 15 秒）。面板另有「从关注里选」按钮直接列出全部关注。
-  推论：**要下载的作者得先在微信里关注**。
-- `feed/list`：`data.data.object` + `lastBuffer` + **`continueFlag`**（以它判断还有没有下一页）。
+  实测 215 个约 15 秒）。面板另有「关注」按钮直接列出全部关注。推论：**要下载的作者得先在微信里关注**。
+- `feed/list`：`data.data.object` + `lastBuffer` + **`continueFlag`**（以它判断还有没有下一页）+
+  `feedsCount`（作者主页显示的作品总数）。每个 object 带 `likeCount` / `favCount` / `forwardCount` /
+  `commentCount` / `createtime`；`media[0]` 带 `url` + `urlToken`、`decodeKey`、`spec[]`（各规格的宽度）。
 - 下载任务的 `files[].kind` 是 MIME（`video/mp4`），不是文档示例里的 `video`；
   下载中 `progress` 口径不稳，进度按 `downloaded/size` 自己算。
-- **必须传 `config.spec = "original"`**：默认下的是 `xWT111`（720p 转码版），
-  original 才是原片（实测同一条 720×1280 → 1080×1920）。
-- 不传 `filename` 时文件名是「feed id_规格.mp4」；现在传 `YYYYMMDD_描述前 50 字`（去掉 #话题），
-  ltaoo 会在后面补 `_<规格>`，original 时规格为空，所以文件名以 `_` 结尾，属正常。
+- **规格要显式传最宽的一档**（`pick_download_spec`），不传 `original`。2026-12 在 Linux 版 ltaoo
+  上实测：`original` = 请求时不带 `X-snsvideoflag`，CDN 多半给最小档（720 宽的作品下成 576）；
+  作品原片是 1080 的，各档转码也都只到 720/1280，不带 flag 同样拿不到 1080。各档宽度在
+  `media[0].spec[]`；同宽时列表里靠前的码率更高（xWT111 ≈ 1.0Mbps、xWT112 ≈ 0.76Mbps）。
+  （旧 Windows 版 ltaoo 上 `original` 曾拿到 1080，不再成立。）
+- 文件名传 `YYYYMMDD_描述前 50 字`（去掉 #话题），ltaoo 在后面补 `_<规格>`，例如 `…_xWT111.mp4`。
+- ltaoo 按 `<feed id>_<规格>` 去重：同一作品同一规格已有任务时，create 直接回旧任务（和旧路径），
+  不会重下。要真的重下，先在 ltaoo 里删掉那条任务（`POST /api/v1/download_task/delete {task_ids}`）。

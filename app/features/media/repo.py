@@ -1,16 +1,17 @@
-"""媒体下载的持久化。
+"""视频号下载的持久化。
 
 | 集合 | `_id` | 职责 |
 |---|---|---|
-| `media_sources` | `wx:<finder username>` / `yt:<playlist id>` / 未解析的 `wx:pending:<uuid>` | 要盯的作者和列表 |
-| `media_items` | `wx:<feed id>` / `yt:<video id>` | 每个视频一条，状态机 pending→downloading→done/failed，或 skipped |
-| `media_runs` | ObjectId | 每次检测/下载一条运行记录（含日志尾巴与当前进度） |
+| `media_sources` | `wx:<finder username>` / 未解析的 `wx:pending:<uuid>` | 要盯的作者 |
+| `media_items` | `wx:<feed id>` | 每个作品一条：元数据、互动数、状态（见 rules 的状态图） |
+| `media_runs` | ObjectId | 每次检测 / 抓全量 / 下载一条运行记录（含日志尾巴与当前进度） |
 
-两条不变量：
-- **检测不改已有条目的状态**：同一个视频再被检测到时只补元数据（`$setOnInsert` 写状态），
-  否则「已完成」会被一次检测打回「待下载」，或者用户「跳过」的又冒出来。
-- **删来源不删已完成的记录**：done 是「这个文件下过了」的唯一凭据，删掉的话
-  重新添加同一个来源会把同样的东西再下一遍。
+不变量：
+- **检测 / 抓取不改已有作品的状态**：同一个作品再被看到时只刷新元数据和互动数
+  （状态只在 `$setOnInsert` 写），否则「已下载」「已忽略」会被一次检测打回「待筛」——
+  那正是机主要求「下过的、忽略的不再进排序」的反面。
+- **删作者不删已下载 / 已忽略的记录**：它们是「表过态了」的凭据，重新添加同一个作者时
+  不该再冒出来。
 """
 
 from __future__ import annotations
@@ -62,30 +63,26 @@ class MediaRepo:
     def get_source(self, sid: str) -> Optional[dict]:
         return self.sources.find_one({"_id": sid})
 
-    def add_source(self, parsed: R.ParsedSource, name: str = "", mode: Optional[str] = None,
-                   extra: Optional[dict] = None) -> dict:
+    def add_source(self, parsed: R.ParsedSource, name: str = "", extra: Optional[dict] = None) -> dict:
         if parsed.key:
             sid = R.source_id(parsed.platform, parsed.key)
             status = "active"
         else:
             sid = f"{parsed.platform}:pending:{uuid.uuid4().hex[:10]}"
             status = "unresolved"
-        if mode is None:
-            mode = "all" if parsed.platform == "yt" else "new_only"
         doc = {
             "_id": sid,
             "platform": parsed.platform,
             "key": parsed.key,
             "input": parsed.input,
-            "name": name or (parsed.input if parsed.platform == "wx" else ""),
+            "name": name or parsed.input,
             "status": status,
-            "mode": mode,
-            "baseline_done": False,
             "candidates": [],
             "created_at": _now(),
             "last_scan_at": None,
             "last_scan_error": None,
             "last_new_count": None,
+            "collected_at": None,
             **(extra or {}),
         }
         existing = self.sources.find_one({"_id": sid})
@@ -119,7 +116,7 @@ class MediaRepo:
         return existing
 
     def delete_source(self, sid: str) -> dict:
-        r = self.items.delete_many({"source_id": sid, "status": {"$in": [R.PENDING, R.SKIPPED, R.FAILED]}})
+        r = self.items.delete_many({"source_id": sid, "status": {"$in": [R.NEW, R.PENDING, R.FAILED]}})
         self.sources.delete_one({"_id": sid})
         return {"deleted_items": r.deleted_count}
 
@@ -128,8 +125,8 @@ class MediaRepo:
 
     # ── items ────────────────────────────────────────────────────────────
 
-    def upsert_found(self, source: dict, found: Iterable[dict], status: str) -> int:
-        """写入一批检测结果，返回**新插入**的条数。已有的只刷新元数据、不动状态。"""
+    def upsert_found(self, source: dict, found: Iterable[dict], status: str = R.NEW) -> int:
+        """写入一批检测 / 抓取结果，返回**新插入**的条数。已有的只刷新元数据和互动数、不动状态。"""
         n_new = 0
         now = _now()
         platform = source["platform"]
@@ -138,18 +135,25 @@ class MediaRepo:
             if not key:
                 continue
             iid = R.item_id(platform, key)
-            meta = {
+            meta: dict[str, Any] = {
                 "title": it.get("title") or "",
                 "author": it.get("author") or "",
                 "duration": it.get("duration"),
                 "cover_url": it.get("cover_url") or "",
-                "url": it.get("url") or "",
                 "nonce_id": it.get("nonce_id") or "",
             }
             if it.get("published_at"):
                 meta["published_at"] = _ts(it["published_at"])
             if it.get("size"):
                 meta["size"] = it["size"]
+            # 互动数：接口没给（None）时不覆盖旧值 —— 缺一次数据不该让排名掉到底
+            stats = {k: it[k] for k in R.RANK_WEIGHTS if it.get(k) is not None}
+            if stats:
+                meta.update(stats)
+                meta["stats_at"] = now
+            if it.get("media_url") and it.get("decode_key"):
+                meta.update(media_url=it["media_url"], decode_key=it["decode_key"],
+                            preview_spec=it.get("preview_spec") or "", media_url_at=now)
             r = self.items.update_one(
                 {"_id": iid},
                 {"$set": meta,
@@ -161,6 +165,13 @@ class MediaRepo:
             if r.upserted_id is not None:
                 n_new += 1
         return n_new
+
+    def get_item(self, iid: str) -> Optional[dict]:
+        return self.items.find_one({"_id": iid})
+
+    def source_items(self, sid: str) -> list[dict]:
+        """一个作者的全部作品（排名要以全集为基准，见 rules.rank_works）。"""
+        return list(self.items.find({"source_id": sid}, {"media_url": 0, "decode_key": 0}))
 
     def list_items(self, status: Optional[str] = None, platform: Optional[str] = None,
                    source_id: Optional[str] = None, limit: int = 200, skip: int = 0) -> list[dict]:
@@ -206,16 +217,28 @@ class MediaRepo:
         extra = {"error": None} if status == R.PENDING else {}
         return self.items.update_many(q, {"$set": {"status": status, **extra}}).modified_count
 
-    def skip_all(self, status: str) -> int:
-        """「清空」待下载 / 失败 = 整批改成已跳过，**不删**。
+    def unqueue_all(self) -> int:
+        """「清空待下载」= 全部退回「待筛」（不是忽略：机主只是不想现在下）。"""
+        return self.items.update_many({"status": R.PENDING},
+                                      {"$set": {"status": R.NEW, "error": None}}).modified_count
 
-        删掉的话下次检测会把它们当新条目重新插入成待下载（状态只在插入时写），
-        清空等于没清；改成已跳过既稳定，又能在「已跳过」里找回来。
+    def migrate(self) -> dict:
+        """一次性迁移（幂等）：
+
+        - 旧版的 skipped 是「首次检测时的历史作品」，不是机主忽略的 → 改成 new 进排序；
+        - YouTube 功能已删除：清掉 yt 条目与来源；
+        - 来源上旧的模式 / 基线字段不再使用。
         """
-        if status not in (R.PENDING, R.FAILED):
-            raise ValueError(status)
-        return self.items.update_many({"status": status},
-                                      {"$set": {"status": R.SKIPPED}}).modified_count
+        out = {
+            "skipped_to_new": self.items.update_many({"status": "skipped"},
+                                                     {"$set": {"status": R.NEW}}).modified_count,
+            "yt_items": self.items.delete_many({"platform": "yt"}).deleted_count,
+            "yt_sources": self.sources.delete_many({"platform": "yt"}).deleted_count,
+        }
+        self.sources.update_many({"mode": {"$exists": True}},
+                                 {"$unset": {"mode": "", "baseline_done": "", "full_done": ""}})
+        self.sources.update_many({"status": "paused"}, {"$set": {"status": "active"}})
+        return out
 
     def requeue_failed(self) -> int:
         return self.items.update_many({"status": R.FAILED},
@@ -251,8 +274,8 @@ class MediaRepo:
         """删掉运行记录，正在跑的那条留着（进度条和「停止」都靠它）。"""
         return self.runs.delete_many({"status": {"$ne": "running"}}).deleted_count
 
-    def running_run(self) -> Optional[dict]:
-        return self.runs.find_one({"status": "running"}, sort=[("started_at", DESCENDING)])
+    def running_runs(self) -> list[dict]:
+        return list(self.runs.find({"status": "running"}).sort("started_at", ASCENDING))
 
     def interrupt_running(self, reason: str) -> int:
         return self.runs.update_many({"status": "running"}, {"$set": {

@@ -1,20 +1,18 @@
-"""经 ssh 调 3060ti WSL 上的 media agent。
+"""经 ssh 调执行端（开着电脑版微信的那台 Linux 桌面）上的 media agent。
 
 ## 为什么是「服务器 ssh 过去」而不是「电脑上跑个服务连回来」
 
-- `wsl-3060ti` 这条 ssh 通道已经存在（tailscale serve 2200 → WSL sshd），
-  面板继续只绑 127.0.0.1，**不需要开任何新的入站端口**；
-- 电脑那边不需要常驻任何东西：WSL 实例由 `\\DSH-WSL-Boot` 计划任务在登录时钉住，
-  sshd 随 systemd 起来，就够了。
+- 执行端已经能经 tailscale ssh 到；面板继续只绑 127.0.0.1，**不需要开任何新的入站端口**；
+- 执行端只需要常驻 ltaoo/wx_channels_download（systemd --user 服务），agent 不常驻。
 
 ## agent 只有一份
 
-运行长任务前先把 `deploy/win-media/media_agent.py` 推过去（`cat > tmp && mv`，
-几 KB）。仓库是唯一来源，那边的文件只是缓存 —— 改了 agent 不需要「记得去部署」。
+运行前先把 `deploy/media-agent/media_agent.py` 推过去（`cat > tmp && mv`，几十 KB）。
+仓库是唯一来源，那边的文件只是缓存 —— 改了 agent 不需要「记得去部署」。
 
 ## 读输出必须另起线程
 
-与 tavern_sync 同一个坑：agent 在等 ltaoo / yt-dlp 时可能很久一个字节都不输出，
+与 tavern_sync 同一个坑：agent 在等 ltaoo 任务时可能很久一个字节都不输出，
 主线程卡在 readline 上就永远走不到超时和「停止」判断。
 """
 
@@ -34,7 +32,7 @@ from app.core.settings import settings
 
 logger = get_logger("media_agent")
 
-AGENT_SRC = REPO_ROOT / "deploy" / "win-media" / "media_agent.py"
+AGENT_SRC = REPO_ROOT / "deploy" / "media-agent" / "media_agent.py"
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
 
@@ -51,9 +49,7 @@ def agent_config() -> dict:
     """每次调用时读 settings（全站约定：不在模块级拷贝配置）。"""
     return {
         "ltaoo_url": settings.media_ltaoo_url,
-        "wx_root_win": settings.media_wx_root_win,
-        "yt_root": settings.media_yt_root,
-        "yt_cookies": settings.media_yt_cookies,
+        "wx_root": settings.media_wx_root,
     }
 
 
@@ -203,7 +199,7 @@ class AgentRun:
                 err = "\n".join(self._stderr[-5:])
                 if _is_offline(rc, err) or rc == 255:
                     yield {"ev": "end", "status": "failed", "offline": True,
-                           "error": "与 3060ti 的连接断开了（关机/睡眠/断网？）" + (f"：{err[:200]}" if err else "")}
+                           "error": "与执行端的连接断开了（关机/睡眠/断网？）" + (f"：{err[:200]}" if err else "")}
                 else:
                     yield {"ev": "end", "status": "failed",
                            "error": f"agent 意外退出（rc={rc}）" + (f"：{err[:300]}" if err else "")}
@@ -215,12 +211,13 @@ class AgentRun:
                     return
 
     def kill(self) -> None:
-        """只断本地 ssh。远端 agent 收到 SIGHUP 会自己收尾（杀 yt-dlp 进程组、暂停 ltaoo 任务）。"""
+        """只断本地 ssh。远端 agent 收到 SIGHUP 会自己收尾（杀 ffmpeg 进程组、暂停 ltaoo 任务）。"""
         try:
             self.proc.kill()
         except ProcessLookupError:
             pass
 
 
-def stop_remote() -> list[dict]:
-    return run_once("stop", timeout=30)
+def stop_remote(lane: Optional[str] = None) -> list[dict]:
+    """lane: "read"（检测/抓全量）| "dl"（下载）| None（都停）。"""
+    return run_once("stop", {"lane": lane} if lane else None, timeout=30)

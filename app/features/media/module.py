@@ -1,4 +1,4 @@
-"""媒体下载（视频号作者 + YouTube 列表），执行端在另一台 Windows 机器。见 docs/media.md。"""
+"""视频号下载：盯作者、按互动排序筛作品、下载到执行端（开着电脑微信的 Linux 桌面）。见 docs/media.md。"""
 
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -14,13 +14,13 @@ def _jobs():
     m = settings.media_scan_interval_minutes
     return [Job(
         spider_id="media_scan",
-        name="视频号 / YouTube 更新检测",
+        name="视频号新作品检测",
         func=scheduled_scan,
         trigger=IntervalTrigger(minutes=m),
         description=(
-            f"每 {m} 分钟经 ssh 让执行端检测一次视频号作者与 YouTube 列表，"
-            "新条目进待下载列表（自动检测发现新东西才推 low）。\n"
-            "那台电脑关着就跳过；视频号还需要电脑微信里打开着视频号页面。"
+            f"每 {m} 分钟经 ssh 让执行端看一眼每个作者的最新几页，新作品记为「待筛」"
+            "（不自动下载；已检测过的作者有新作品才推 low）。\n"
+            "执行端关着就跳过；还需要电脑微信里打开着视频号页面。"
         ),
         category="media",
         schedule=f"每 {m} 分钟（仅执行端开机时）",
@@ -29,7 +29,7 @@ def _jobs():
 
 
 def _load():
-    # 上次进程退出时还在跑的下载：条目退回待下载、运行记为中断
+    # 一次性数据迁移 + 上次进程退出时还在跑的下载：条目退回待下载、运行记为中断
     recover_on_startup()
 
 

@@ -224,3 +224,6 @@ graveyard*/
 app/dashboard/dist/
 web/node_modules/
 !web/src/lib/
+
+# 视频号作品的动图预览缓存（features/media/service.py，可随时删）
+app/data/media_preview/
