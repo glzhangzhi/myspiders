@@ -17,7 +17,9 @@ class MediaSettings(BaseModel):
     # 远端路径里的 `~` 由远端 shell 展开（push_agent / run_once 都不加引号），别写成带空格的路径
     media_agent_path: str = "~/.local/share/media-agent/agent.py"
     media_ltaoo_url: str = "http://127.0.0.1:2022"  # ltaoo 与 agent 在同一台机器
-    media_wx_root: str = "~/Videos/视频号"            # 下载目录（执行端路径，agent 负责展开 ~）
+    # 下载目录，按 ltaoo 那一侧写：Linux 版写 Linux 路径（可用 ~）；Windows 版 ltaoo + WSL 里的 agent
+    # 写 Windows 路径（如 D:\Videos），agent 查文件时自己换成 /mnt/d/...
+    media_wx_root: str = "~/Videos/视频号"
     media_scan_interval_minutes: int = 30
     media_min_free_gb: float = 20.0                 # 执行端磁盘低于此值拒绝开始下载
     media_ntfy_topic: str = "media"

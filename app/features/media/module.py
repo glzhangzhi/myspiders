@@ -1,4 +1,4 @@
-"""视频号下载：盯作者、按互动排序筛作品、下载到执行端（开着电脑微信的 Linux 桌面）。见 docs/media.md。"""
+"""视频号下载：盯作者、按互动排序筛作品、下载到执行端（开着电脑微信的那台电脑）。见 docs/media.md。"""
 
 from apscheduler.triggers.interval import IntervalTrigger
 

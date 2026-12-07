@@ -360,3 +360,21 @@ def test_lanes_cover_long_commands():
     assert set(A.LANES) == {"scan", "collect", "download"}
     assert A.LANES["scan"] == A.LANES["collect"] != A.LANES["download"]
     assert set(A.COMMANDS) == {"ping", "search_wx", "scan", "collect", "preview", "download", "stop"}
+
+
+def test_local_path_maps_windows_paths_into_wsl():
+    a = _load()
+    assert a.local_path("D:\\片子\\作者\\x_xWT111.mp4", native_windows=False) == "/mnt/d/片子/作者/x_xWT111.mp4"
+    assert a.local_path("d:/片子", native_windows=False) == "/mnt/d/片子"
+    assert a.local_path("D:\\", native_windows=False) == "/mnt/d"
+    assert a.local_path("D:\\片子", native_windows=True) == "D:\\片子"
+    assert a.local_path("/home/u/Videos/a.mp4", native_windows=False) == "/home/u/Videos/a.mp4"
+    assert a.local_path("", native_windows=False) == ""
+
+
+def test_join_dir_keeps_the_ltaoo_side_style():
+    a = _load()
+    assert a.join_dir("D:\\片子", "作者") == "D:\\片子\\作者"
+    assert a.join_dir("D:\\片子\\", "作者") == "D:\\片子\\作者"
+    assert a.join_dir("/srv/v", "作者") == "/srv/v/作者"
+    assert not a.is_windows_path("/srv/v") and a.is_windows_path("C:\\x")

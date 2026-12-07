@@ -64,6 +64,9 @@ def pidfile(lane: str) -> str:
 
 DEFAULT_CONFIG = {
     "ltaoo_url": "http://127.0.0.1:2022",
+    # 下载根目录，**按 ltaoo 那一侧的写法**：ltaoo 是 Linux 版就写 Linux 路径（可用 ~）；
+    # ltaoo 是 Windows 版、agent 跑在同机 WSL 里，就写 Windows 路径（D:\片子）——
+    # 原样交给 ltaoo，agent 自己查文件 / 磁盘时换成 /mnt/d/片子（见 local_path）。
     "wx_root": "~/Videos/视频号",
     "wx_pages_per_scan": 3,     # 定时检测：只看最新几页，碰到大多已知就停
     "wx_pages_full": 200,       # 抓全量：最多翻多少页（每页约 15 条 → 3000 条）
@@ -72,7 +75,7 @@ DEFAULT_CONFIG = {
     "preview_width": 240,
 }
 
-WX_DOWN_MSG = "视频号下载器没在运行（执行端的 wx-channels-dl 服务停了？）"
+WX_DOWN_MSG = "视频号下载器没在运行（执行端上的 wx_video_download 没开？）"
 WX_PAGE_MSG = "视频号页面未连接 —— 在执行端的电脑微信里打开视频号后再试"
 
 # ltaoo 下载任务状态（docs/public/openapi/download_task/list.json）
@@ -108,6 +111,35 @@ def log(msg: str) -> None:
 # ─────────────────────────────────────────────────────────────────────────
 # 纯函数（有测试）
 # ─────────────────────────────────────────────────────────────────────────
+
+_WIN_ABS = re.compile(r"^([A-Za-z]):(?:[\\/]|$)")
+
+
+def is_windows_path(p: str) -> bool:
+    return bool(_WIN_ABS.match(p or ""))
+
+
+def local_path(p: str, mount_root: str = "/mnt", native_windows: bool = os.name == "nt") -> str:
+    """ltaoo 那一侧的路径 → agent 这一侧能 os.path.exists 的路径。
+
+    Windows 版 ltaoo + WSL 里的 agent：`D:\\片子\\a.mp4` → `/mnt/d/片子/a.mp4`。
+    其余（同一系统）只展开 `~`。
+    """
+    if not p:
+        return p
+    m = _WIN_ABS.match(p)
+    if not m or native_windows:
+        return os.path.expanduser(p)
+    rest = p[2:].replace("\\", "/").strip("/")
+    return f"{mount_root}/{m.group(1).lower()}" + (f"/{rest}" if rest else "")
+
+
+def join_dir(root: str, name: str) -> str:
+    """在 ltaoo 那一侧的根目录下拼一级子目录（Windows 路径用反斜杠，ltaoo 不认 `~` 所以先展开）。"""
+    if is_windows_path(root):
+        return root.rstrip("\\/") + "\\" + name
+    return os.path.join(os.path.expanduser(root), name)
+
 
 def safe_name(name: str, max_len: int = 80, fallback: str = "untitled") -> str:
     """把任意字符串变成合法的单级文件/目录名（Linux 下只有 `/` 和 NUL 非法；
@@ -414,7 +446,9 @@ def wx_call(ctx: Ctx, path: str, params: dict, timeout=40):
 
 
 def wx_root(ctx: Ctx) -> str:
-    return os.path.expanduser(ctx.cfg["wx_root"])
+    """下载根目录，ltaoo 那一侧的写法（交给 ltaoo 用）。agent 自己查文件用 local_path(...)。"""
+    r = ctx.cfg["wx_root"]
+    return r if is_windows_path(r) else os.path.expanduser(r)
 
 
 def _sleep(ctx: Ctx, seconds: float):
@@ -470,7 +504,7 @@ def _killpg(p: subprocess.Popen):
 def cmd_ping(ctx: Ctx, _payload):
     ltaoo_up, wx_ok = wx_status(ctx)
     free_gb = None
-    probe = wx_root(ctx)
+    probe = local_path(wx_root(ctx))
     while probe and not os.path.exists(probe):
         probe = os.path.dirname(probe.rstrip("/"))
     try:
@@ -748,7 +782,7 @@ def download_wx_batch(ctx: Ctx, items: list):
             if last_change.get(tid, (None,))[0:2] != sig:
                 last_change[tid] = (*sig, time.monotonic())
             if st["finished"]:
-                if st["ok"] and st["path"] and not os.path.exists(st["path"]):
+                if st["ok"] and st["path"] and not os.path.exists(local_path(st["path"])):
                     # ltaoo 说完成了但文件不在（去重回了旧任务、文件又被删过）：别记成「已下载」
                     emit("item_failed", id=it["id"], error="下载器报告完成，但文件不存在：" + st["path"],
                          retryable=True)
@@ -798,7 +832,7 @@ def _stale_finished_task(ctx: Ctx, resp):
     if not rows or rows[0].get("status") != TASK_DONE:
         return None   # 还在下 / 暂停中：交给后面的进度轮询
     paths = [f.get("file_path") for f in rows[0].get("files") or [] if f.get("file_path")]
-    if paths and all(os.path.exists(p) for p in paths):
+    if paths and all(os.path.exists(local_path(p)) for p in paths):
         return None
     return int(tid)
 
@@ -817,10 +851,9 @@ def wx_create_task(ctx: Ctx, it: dict):
         body = {"objects": [{
             "platform": "wxchannels",
             "content": obj,
-            # 每个作者一个子目录。ltaoo 和 agent 跑在同一个用户下，直接给展开后的绝对路径
-            # （ltaoo 不认 `~`）。
-            "download_dir": os.path.join(wx_root(ctx),
-                                         safe_name(it.get("source_name") or it.get("author") or "未分类", 60)),
+            # 每个作者一个子目录，ltaoo 那一侧的绝对路径（见 join_dir）。
+            "download_dir": join_dir(wx_root(ctx),
+                                     safe_name(it.get("source_name") or it.get("author") or "未分类", 60)),
             # 不传的话文件名是「feed id_规格.mp4」，一堆数字没法认。ltaoo 会在后面补 `_<规格>`。
             "filename": wx_filename(obj),
             "auto_start": True,

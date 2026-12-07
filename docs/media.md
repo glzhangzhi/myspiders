@@ -1,16 +1,23 @@
 # 视频号下载
 
 面板「收藏 → 📥 下载」。添加视频号作者 → 点作者看已有作品，点「筛选作品」拉取 TA 的全部作品并按互动数据排出
-「最值得下载」→ 勾选「下载所选」或「忽略所选」→ 文件落到执行端的 `~/Videos/视频号/<作者>/`。
+「最值得下载」→ 勾选「下载所选」或「忽略所选」→ 文件落到执行端的 `<MEDIA_WX_ROOT>/<作者>/`。
 
-**执行端** = 一台开着电脑微信的 Linux 桌面（Ubuntu），服务器 ssh 过去指挥它。具体主机写在 `.env`
-的 `MEDIA_AGENT_HOST`，代码和文档里不出现。
+**执行端** = 一台开着电脑微信的电脑，服务器 ssh 过去指挥它。只配一台：具体主机写在 `.env` 的
+`MEDIA_AGENT_HOST`，代码和文档里不出现。两种形态都支持：
+
+- **Windows**（当前）：Windows 版 ltaoo + 电脑微信，agent 跑在同机 **WSL2**（`networkingMode=mirrored`，
+  WSL 的 127.0.0.1 就是 Windows 的）。`MEDIA_WX_ROOT` 写 **Windows 路径**（如 `D:\Videos`），原样交给 ltaoo；
+  agent 自己查文件 / 磁盘时换成 `/mnt/d/...`（`local_path`）。库里的 `file_path` 是 Windows 路径。
+- **Linux 桌面**：Linux 版 ltaoo，`MEDIA_WX_ROOT` 写 Linux 路径（默认 `~/Videos/视频号`）。
+
+执行端关机时，「下载所选」只把作品放进待下载队列，下次开机后在面板点「开始下载」。
 
 ## 架构
 
 ```
 面板 ─> 服务器 myspider ─ssh─> ~/.local/share/media-agent/agent.py（执行端，纯标准库）
-                              ├─ http://127.0.0.1:2022  ltaoo/wx_channels_download（用户级 systemd 服务）
+                              ├─ http://127.0.0.1:2022  ltaoo/wx_channels_download（Windows 登录自启 / Linux 用户级 systemd）
                               └─ ffmpeg（只做预览动图）
 ```
 
@@ -21,16 +28,38 @@
 | `app/features/media/rules.py` | 服务器 | 纯规则：输入识别、**排序**（`rank_works`）、状态集合 |
 | `app/features/media/repo.py` | 服务器 | `media_sources` / `media_items` / `media_runs`；`migrate()` 启动时跑 |
 | `deploy/media-agent/media_agent.py` | 仓库 → 执行端 | 唯一一份。那边的 `agent.py` 只是缓存 |
-| `deploy/media-agent/setup_media_agent.sh` | 执行端 | 一次性环境准备（幂等、**不要 sudo**） |
+| `deploy/media-agent/setup_windows.sh` | 执行端（WSL） | Windows 执行端一次性准备（幂等） |
+| `deploy/media-agent/setup_media_agent.sh` | 执行端 | Linux 执行端一次性准备（幂等、**不要 sudo**） |
 
 **为什么检测只在执行端开着时发生**：视频号没有对外接口能列出某个作者的作品。ltaoo 让电脑版微信
 打开视频号页面，再借那个页面的登录态调接口。服务器自己做不到，所以每 30 分钟 ssh 过去问一次，
 **连不上就静默跳过**（关机是常态，不是故障，不推送、不报红）。
 
 **为什么用 ltaoo**：有完整的本地 HTTP API（`/api/channels/*`、`/api/v1/download_task/*`，
-OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；有 Linux 版。
+OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；Windows / Linux 都有。
 
-## 一次性准备（执行端）
+## 一次性准备：Windows 执行端
+
+1. 前提：WSL2 开 `networkingMode=mirrored`，WSL 里有 `python3`、`ffmpeg`、`openssl`，服务器能 ssh 进 WSL。
+2. 在服务器上：`ssh <执行端> 'bash -s' < deploy/media-agent/setup_windows.sh`。做的事：
+   - 校验 sha256 后放 ltaoo **safe 版**到 `%LOCALAPPDATA%\wx_video_download\`（safe = 不加 UPX 壳的同一程序，少被杀软误报）；
+   - 生成**名称受限 CA**（同下文 Linux 那张，只能签 qq.com），`certutil -user -addstore Root` 装进**当前用户**
+     根存储（Windows 弹一次「安全警告」，点「是」）；`config.yaml` 里 `cert.*` 指向它、`skipInstallRootCert: true`，
+     `download.dir` = 下载目录；
+   - 启动文件夹放一个 `.vbs`：登录后**无窗口**启动下载器，并立即启动一次。
+3. 电脑微信里打开一次视频号（已开着就关掉重开），面板顶栏「视频号页面已连接」变绿即可。
+4. `.env`：`MEDIA_AGENT_HOST=<WSL 的 ssh 别名>`、`MEDIA_AGENT_PATH=<WSL 里的绝对路径>`、`MEDIA_WX_ROOT=<Windows 路径>`，重启 myspider。
+
+Windows 版 ltaoo 会**设系统代理**（全局 `127.0.0.1:2023`，退出时自己关掉），但它只对匹配的视频号域名做 MITM，
+其余流量原样隧道转发；被强杀时代理可能残留，开不了网页就在「Internet 选项 → 局域网设置」里关掉代理。
+
+旧版 ltaoo 默认装的 **SunnyNet** 根证书私钥是公开的（谁都能用它冒充任何网站），换成受限 CA 后应从
+当前用户与本机根存储里删掉（`certutil -delstore Root D70CD039051F77C30673B8209FC15EFA650ED52C`，本机那份要管理员）。
+
+脚本整段包在 `{ … } </dev/null` 里：用 `bash -s` 从 stdin 读脚本时，中途调用的 Windows 程序（`cmd.exe` 等）
+会把剩下的脚本当输入吃掉，后半段**静默不执行**、退出码还是 0。
+
+## 一次性准备：Linux 执行端
 
 1. 在服务器上：`ssh <执行端> 'bash -s' < deploy/media-agent/setup_media_agent.sh`。
    全程用户级：下载器放 `~/.local/share/media-agent/`，用户级 systemd 服务 `wx-channels-dl`；
@@ -153,7 +182,7 @@ pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还
 - **昵称只在完全一致且唯一时自动绑定**：搜「龙虾」会回来一串相似昵称，模糊匹配会静默盯错人。
   否则作者进 `needs_pick`，面板里点选。
 - **下载前先重新取 `feed/profile`**：检测时拿到的 CDN 链接带 token，会过期。
-- 文件放 `~/Videos/视频号/<作者名>/`（`MEDIA_WX_ROOT` 可改）。
+- 文件放 `<MEDIA_WX_ROOT>/<作者名>/`（`join_dir`：Windows 路径用反斜杠拼）。
 
 ## 停止 / 断线
 
@@ -169,8 +198,8 @@ pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还
 | 现象 | 原因 / 处理 |
 |---|---|
 | 顶栏「离线」 | 执行端关机 / 睡眠，或 ssh 不通 |
-| 「下载器未运行」 | `systemctl --user status wx-channels-dl`；`journalctl --user -u wx-channels-dl` |
-| 「视频号页面未连接」 | 电脑微信里打开视频号。还不行：`gsettings get org.gnome.system.proxy mode` 应为 `'auto'`，且微信是在设 PAC **之后**启动的 |
+| 「下载器未运行」 | Windows：任务管理器里有没有 `wx_video_download.exe`，没有就双击启动文件夹里那个 `.vbs`（或重跑 setup 脚本）。Linux：`systemctl --user status wx-channels-dl` |
+| 「视频号页面未连接」 | 电脑微信里打开视频号（开着就关掉重开）。Linux 还不行：`gsettings get org.gnome.system.proxy mode` 应为 `'auto'`，且微信是在设 PAC **之后**启动的 |
 | 视频号页面证书报错 | 用户 NSS 库里没有那张 CA：`certutil -L -d sql:$HOME/.pki/nssdb` |
 | 拉关注报 `WXU.API4.finderGetFollowList is not a function` | 微信更新后 ltaoo 注入脚本失配。去 [ltaoo releases](https://github.com/ltaoo/wx_channels_download/releases) 换新版，改 `setup_media_agent.sh` 的 `VER`/`SHA`，删掉旧二进制重跑脚本 |
 | 预览失败 | 执行端缺 ffmpeg；或作品已被删除 |
@@ -181,6 +210,9 @@ pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还
 - 2026-12：执行端从 Windows（WSL + Windows 版 ltaoo）换到 Linux 桌面；删掉 YouTube 播放列表下载
   与「仅新作 / 全部」模式、自动入队、补下历史、暂停；改成「筛选作品」+ 排序 + 预览。
   启动时 `migrate()`：`skipped` → `new`，删掉 YouTube 的来源和条目，去掉来源上的 mode / baseline 字段。
+
+- 2026-12：执行端换回 Windows（WSL 里跑 agent + Windows 版 ltaoo，下载目录写 Windows 路径）；
+  Linux 执行端停用但仍支持。Windows 上的证书从 SunnyNet 换成名称受限 CA。
 
 ## 真机校准
 

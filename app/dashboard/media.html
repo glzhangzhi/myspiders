@@ -315,7 +315,7 @@ function renderStatus() {
   } else { wxEl.innerHTML = ''; ffEl.innerHTML = ''; dEl.innerHTML = ''; }
 
   const hints = [];
-  if (on && !a.ltaoo) hints.push('下载器没在运行：执行端上 <span class="mono">systemctl --user start wx-channels-dl</span>。');
+  if (on && !a.ltaoo) hints.push('下载器没在运行：在执行端上启动 wx_video_download（见 docs/media.md「一次性准备」）。');
   else if (on && !a.wx_available) hints.push('在执行端的电脑微信里<b>打开视频号</b>（任意页面），下载器才连得上。');
   if (!on) hints.push(`执行端开着时每 ${st.scan_interval_minutes || 30} 分钟检测一次新作品（只记为待筛，不下载）。`);
   if (a.error) hints.push(`<span class="err">${esc(a.error)}</span>`);
