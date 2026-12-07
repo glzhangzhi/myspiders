@@ -74,6 +74,8 @@ input:focus, select:focus { outline:none; border-color:var(--accent); }
 .src { display:flex; gap:9px; align-items:flex-start; padding:7px 6px; border-bottom:1px solid var(--border);
   font-size:12px; border-left:2px solid transparent; }
 .src:last-child { border-bottom:0; }
+.src { cursor:pointer; }
+.src:not(.on):hover { background:var(--surface2); }
 .src.on { background:var(--accent-bg); border-left-color:var(--accent); }
 .src img { width:28px; height:28px; border-radius:50%; object-fit:cover; background:var(--surface2); flex:0 0 auto; }
 .src .ph { width:28px; height:28px; border-radius:50%; background:var(--surface2); flex:0 0 auto;
@@ -346,7 +348,7 @@ function renderStatus() {
   if (was.read && !runs.read) { loadSources(); if (S.cur) loadRank(); loadRuns(); }
   if (was.dl && !runs.dl) { loadItems(); loadSources(); loadRuns(); }
   // 抓取进行中也每隔一会儿刷新排序：边翻边落库，先看到的先能挑
-  if (runs.read && runs.read.kind === 'collect' && S.cur && (Date.now() - (S._rankAt || 0) > 8000)) loadRank(true);
+  if (collectingCur() && (Date.now() - (S._rankAt || 0) > 8000)) loadRank(true);
   if (runs.dl && (Date.now() - (S._itemsAt || 0) > 6000)) loadItems();
   S._was = { read: !!runs.read, dl: !!runs.dl };
   schedule();
@@ -381,18 +383,19 @@ function srcRow(s) {
   if (s.status === 'unresolved') extra = `<div class="warn">还没绑定到具体作者 —— 执行端在线时按昵称自动匹配</div>`;
   if (s.status === 'needs_pick') {
     extra = `<div class="warn">「${esc(s.input)}」匹配到 ${(s.candidates || []).length} 个作者，点选一个：</div><div class="cands">` +
-      (s.candidates || []).map(cd => `<span class="cand" onclick="pick('${escAttr(s.id)}','${escAttr(cd.username)}')">${cd.head_url ? `<img src="${escAttr(cd.head_url)}" referrerpolicy="no-referrer">` : ''}${esc(cd.nickname)}</span>`).join('') + '</div>';
+      (s.candidates || []).map(cd => `<span class="cand" onclick="event.stopPropagation();pick('${escAttr(s.id)}','${escAttr(cd.username)}')">${cd.head_url ? `<img src="${escAttr(cd.head_url)}" referrerpolicy="no-referrer">` : ''}${esc(cd.nickname)}</span>`).join('') + '</div>';
   }
   if (s.last_scan_error && s.status !== 'needs_pick') extra += `<div class="err">${esc(s.last_scan_error)}</div>`;
   const tags = s.tags || [];
-  const tagHtml = tags.length ? `<div class="tags">${tags.map(t => `<span class="tag" onclick="toggleTagFilter('${escAttr(jsq(t))}', true)" data-tip="只看「${escAttr(t)}」">${esc(t)}</span>`).join('')}</div>` : '';
+  const tagHtml = tags.length ? `<div class="tags">${tags.map(t => `<span class="tag" onclick="event.stopPropagation();toggleTagFilter('${escAttr(jsq(t))}', true)" data-tip="只看「${escAttr(t)}」">${esc(t)}</span>`).join('')}</div>` : '';
   if (S.tagEdit === s.id) extra += tagEditor(s);
-  return `<div class="src ${S.cur === s.id ? 'on' : ''}" data-id="${escAttr(s.id)}">
+  return `<div class="src ${S.cur === s.id ? 'on' : ''}" data-id="${escAttr(s.id)}" onclick="showAuthor('${escAttr(s.id)}')">
     ${avatar}
     <div class="body"><div class="nm">${esc(name)}${c.new && s.last_new_count ? ` <span class="pill acc" data-tip="上次检测发现的新作品">新 ${s.last_new_count}</span>` : ''}</div>
       <div class="meta">${meta}</div>${tagHtml}${extra}</div>
-    <div class="ops">
-      <button class="btn btn-ghost ${S.cur === s.id ? 'btn-primary' : ''}" onclick="openPick('${escAttr(s.id)}')">筛选作品</button>
+    <div class="ops" onclick="event.stopPropagation()">
+      <button class="btn btn-ghost ${S.cur === s.id ? 'btn-primary' : ''}" onclick="openPick('${escAttr(s.id)}')"
+        title="去执行端拉取 TA 的全部作品、刷新互动数，再重新排序">筛选作品</button>
       <button class="btn btn-ghost tg" onclick="openTagEdit('${escAttr(s.id)}')" title="给这个作者打标签（热舞、AI…）">🏷 标签</button>
       <button class="btn btn-ghost del" onclick="delSource('${escAttr(s.id)}')" title="删除作者（已下载 / 已忽略的记录保留）">删除</button>
     </div>
@@ -537,23 +540,31 @@ async function delSource(sid) {
 }
 
 // ── 筛选作品 ──────────────────────────────────────────────────────────────
-// 打开 = 先显示库里已有的排序（立即可挑），同时让执行端把全部作品翻一遍刷新互动数。
-// 抓取边翻边落库，进行中每 8 秒刷新一次排序。
-async function openPick(sid) {
-  if (S.cur !== sid) { S.page = 1; S.sel.clear(); S.anchor = null; S.gone.clear(); }
-  S.cur = sid; lsSet('media.cur', sid);
+// 点作者行 = 只显示这个作者（库里已有的作品和排序，不碰执行端）。
+// 点「筛选作品」= 再让执行端把 TA 的全部作品翻一遍：拉新作品、刷新互动数，边翻边落库，
+// 进行中每 8 秒刷新一次排序。
+async function showAuthor(sid) {
+  if (S.cur === sid && S.rank) return;
+  S.page = 1; S.sel.clear(); S.anchor = null; S.gone.clear();
+  S.cur = sid; lsSet('media.cur', sid); S.rank = null;
   renderSources();
   await loadRank();
-  const src = S.sources.find(x => x.id === sid) || {};
-  const stale = !src.collected_at || (Date.now() - new Date(src.collected_at).getTime() > 6 * 3600e3);
-  if (stale) collect(true);
 }
-async function collect(auto) {
+async function openPick(sid) {
+  if (S.cur !== sid) await showAuthor(sid);
+  collect();
+}
+async function collect() {
   if (!S.cur) return;
-  if (!wxReady()) { if (!auto) showToast('执行端离线或视频号页面未连接：先显示库里已有的数据', 'err'); renderPick(); return; }
-  try { await post('/sources/' + encodeURIComponent(S.cur) + '/collect'); if (!auto) showToast('开始抓取全部作品', 'ok');
+  if (!wxReady()) { showToast('执行端离线或视频号页面未连接：先看库里已有的数据', 'err'); return; }
+  try { await post('/sources/' + encodeURIComponent(S.cur) + '/collect'); showToast('开始拉取全部作品', 'ok');
     S._was = { ...(S._was || {}), read: true }; setTimeout(loadStatus, 800); }
-  catch (e) { if (!(auto && e.detail && e.detail.busy)) showToast(errMsg(e), 'err'); }
+  catch (e) { showToast(e.detail && e.detail.busy ? '执行端正忙（检测或另一个作者的抓取），等它结束再点' : errMsg(e), 'err'); }
+}
+// 正在抓的是不是当前这个作者
+function collectingCur() {
+  const run = ((S.status || {}).runs || {}).read;
+  return !!(run && run.kind === 'collect' && S.cur && (!run.current || run.current.source_id === S.cur));
 }
 async function loadRank(quiet) {
   if (!S.cur) { renderPick(); return; }
@@ -568,18 +579,17 @@ function renderPick() {
   const box = document.getElementById('pick');
   const r = S.rank;
   if (!S.cur || !r) {
-    box.innerHTML = `<div class="pick-empty">在左边点一个作者的 <b>「筛选作品」</b>：<br>
-      把 TA 的全部作品按 转发 · ❤ · 👍 · 评论 · 发布时间 排出「最值得下载」，<br>
+    box.innerHTML = `<div class="pick-empty">在左边点一个作者，看 TA 库里已有的作品；<br>
+      点 <b>「筛选作品」</b> 去执行端拉取全部作品、刷新互动数，按 转发 · ❤ · 👍 · 评论 · 发布时间 排出「最值得下载」。<br>
       勾选后「下载所选」或「忽略所选」—— 表过态的作品下次不再出现。</div>`;
     return;
   }
   const src = r.source || {}, c = r.counts || {};
-  const runs = (S.status || {}).runs || {};
-  const collecting = runs.read && runs.read.kind === 'collect';
+  const collecting = collectingCur();
   const pages = Math.max(1, Math.ceil(r.total / r.size));
   const known = Object.values(c).reduce((a, b) => a + b, 0);
   const done = (c.done || 0) + (c.pending || 0) + (c.downloading || 0) + (c.failed || 0);
-  let coll = src.collected_at ? `互动数 ${ago(src.collected_at)}更新` : '还没抓过互动数';
+  let coll = src.collected_at ? `互动数 ${ago(src.collected_at)}更新` : '还没筛选过（没有互动数）';
   if (src.collected_at && src.collected_complete === false) coll += '（没翻到底）';
   const head = `<div class="pick-head">
       <span class="who">${esc(src.name || src.input || '')}</span>
@@ -587,10 +597,10 @@ function renderPick() {
         待筛 ${r.total} · 已下/排队 ${done} · 忽略 ${c.ignored || 0}</span>
       <span class="grow"></span>
       <span class="small muted">${collecting ? '正在抓取…' : coll}</span>
-      <button class="btn btn-ghost" onclick="collect(false)" ${collecting ? 'disabled' : ''} title="把这个作者的全部作品翻一遍，刷新互动数">重新抓取</button>
+      <button class="btn ${src.collected_at ? 'btn-ghost' : 'btn-primary'}" onclick="collect()" ${collecting ? 'disabled' : ''} title="去执行端拉取 TA 的全部作品、刷新互动数，再重新排序">筛选作品</button>
     </div>`;
   if (!r.items.length) {
-    box.innerHTML = head + `<div class="pick-empty">${collecting ? '正在翻作者主页，稍等几秒…' : r.total === 0 && known ? '这个作者的作品都表过态了 ✓' : '还没有作品数据。执行端在线时点「重新抓取」。'}</div>`;
+    box.innerHTML = head + `<div class="pick-empty">${collecting ? '正在翻作者主页，稍等几秒…' : r.total === 0 && known ? '这个作者的作品都表过态了 ✓' : '还没有作品数据。执行端在线时点「筛选作品」。'}</div>`;
     return;
   }
   const cards = r.items.map(w => {
