@@ -161,6 +161,7 @@ class MediaRepo:
             r = self.items.update_one(
                 {"_id": iid},
                 {"$set": meta,
+                 "$unset": {"missing_at": ""},   # 又在主页上出现了（检测或筛选看到）
                  "$setOnInsert": {"platform": platform, "key": key, "source_id": source["_id"],
                                   "source_name": source.get("name") or "",
                                   "status": status, "attempts": 0, "discovered_at": now}},
@@ -172,6 +173,16 @@ class MediaRepo:
 
     def get_item(self, iid: str) -> Optional[dict]:
         return self.items.find_one({"_id": iid})
+
+    def mark_missing(self, sid: str, seen_keys: Iterable[str]) -> int:
+        """完整翻过一遍作者主页之后：这次没出现的作品打上 missing_at（作者删了 / 设成不可见），
+        出现了的去掉标记。**不改 status** —— 下回又出现了就自然回来。返回本次标成消失的条数。"""
+        # 看到的那些已在 upsert_found 里去掉了标记，这里只标没看到的
+        seen = list({str(k) for k in seen_keys})
+        now = _now()
+        r = self.items.update_many({"source_id": sid, "key": {"$nin": seen}, "missing_at": {"$exists": False}},
+                                   {"$set": {"missing_at": now}})
+        return r.modified_count
 
     def source_items(self, sid: str) -> list[dict]:
         """一个作者的全部作品（排名要以全集为基准，见 rules.rank_works）。"""
@@ -198,7 +209,10 @@ class MediaRepo:
     def count_by_source(self) -> dict:
         out: dict[str, dict] = {}
         for row in self.items.aggregate([
-            {"$group": {"_id": {"s": "$source_id", "st": "$status"}, "n": {"$sum": 1}}}]):
+            # 待筛里已从作者主页消失的单独算（"missing"），不混进「待筛」
+            {"$group": {"_id": {"s": "$source_id", "st": {"$cond": [
+                {"$and": [{"$eq": ["$status", R.NEW]}, {"$gt": ["$missing_at", None]}]},
+                "missing", "$status"]}}, "n": {"$sum": 1}}}]):
             out.setdefault(row["_id"]["s"], {})[row["_id"]["st"]] = row["n"]
         return out
 

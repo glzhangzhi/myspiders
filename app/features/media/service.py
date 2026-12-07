@@ -289,6 +289,7 @@ def collect(sid: str, trigger: str = "manual") -> dict:
     rl = _RunLog(run_id)
     counts = {"seen": 0, "new": 0, "pages": 0, "total": src.get("feeds_count")}
     status, error = "ok", None
+    seen_keys: set[str] = set()
     try:
         h = _SourceEvents(repo, [src], rl)
         repo.patch_source(sid, {"collect_run_id": run_id})
@@ -301,6 +302,7 @@ def collect(sid: str, trigger: str = "manual") -> dict:
         for ev in run.events(should_stop=_stop["read"].is_set):
             r = h.handle(ev)
             if r and "src" in r:
+                seen_keys.update(str(it.get("key")) for it in ev.get("items") or [] if it.get("key"))
                 counts["seen"] += len(ev.get("items") or [])
                 counts["new"] += r["n"]
                 counts["pages"] = ev.get("page") or counts["pages"]
@@ -314,8 +316,22 @@ def collect(sid: str, trigger: str = "manual") -> dict:
             elif ev.get("ev") == "collected":
                 rl.line(f"共 {ev.get('n')} 个作品，翻了 {ev.get('pages')} 页"
                         + ("" if ev.get("exhausted") else "（没翻到底，达到页数上限）"))
-                repo.patch_source(h.by_id[sid]["_id"], {"collected_at": _now(), "last_scan_at": _now(),
-                                        "collected_complete": bool(ev.get("exhausted"))})
+                cur_sid = h.by_id[sid]["_id"]
+                fields = {"collected_at": _now(), "last_scan_at": _now(),
+                          "collected_complete": bool(ev.get("exhausted"))}
+                # 一个都没返回时不标：可能只是这次接口抽风，别把整个作者的待筛清空
+                if ev.get("exhausted") and ev.get("n"):
+                    # 翻到底了：这次没出现的作品就是作者删了 / 设成不可见的，别再当待筛
+                    gone = repo.mark_missing(cur_sid, seen_keys)
+                    if gone:
+                        rl.line(f"{gone} 个作品已不在作者主页上（删了或设成不可见），不再列入待筛")
+                total = ev.get("feeds_count") or 0
+                if not ev.get("n") and total:
+                    status = "failed"
+                    error = (f"作者主页显示 {total} 个作品，但一个都没返回 —— "
+                             "作者可能把作品设成了仅粉丝 / 仅自己可见，或刚删光")
+                    fields["last_scan_error"] = error
+                repo.patch_source(cur_sid, fields)
             elif ev.get("ev") == "end":
                 status = ev.get("status") if status == "ok" else status
                 error = ev.get("error") or error
@@ -350,10 +366,12 @@ def ranked(sid: str, page: int = 1, size: int = 30) -> dict:
         raise ValueError("作者不存在")
     works = repo.source_items(sid)
     ranked_all = R.rank_works(works)
-    todo = [w for w in ranked_all if w.get("status") == R.NEW]
+    # 已从作者主页消失的（mark_missing）仍算基准，但不再待筛
+    todo = [w for w in ranked_all if w.get("status") == R.NEW and not w.get("missing_at")]
     by_status: dict[str, int] = {}
     for w in works:
-        by_status[w.get("status")] = by_status.get(w.get("status"), 0) + 1
+        st = "missing" if w.get("status") == R.NEW and w.get("missing_at") else w.get("status")
+        by_status[st] = by_status.get(st, 0) + 1
     size = max(5, min(size, 100))
     page = max(1, page)
     rows = todo[(page - 1) * size: page * size]
@@ -366,7 +384,7 @@ def ranked(sid: str, page: int = 1, size: int = 30) -> dict:
             w.pop(k, None)
     return {
         "source": {k: src.get(k) for k in ("_id", "name", "input", "head_url", "feeds_count",
-                                           "collected_at", "collected_complete", "status")},
+                                           "collected_at", "collected_complete", "status", "last_scan_error")},
         "items": rows, "total": len(todo), "page": page, "size": size,
         "counts": by_status, "unscored": sum(1 for w in todo if w.get("score") is None),
     }

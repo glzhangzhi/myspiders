@@ -345,7 +345,8 @@ function renderStatus() {
     lg.textContent = (run.log || []).slice(-60).join('\n'); lg.scrollTop = lg.scrollHeight;
   }
   const was = S._was || {};
-  if (was.read && !runs.read) { loadSources(); if (S.cur) loadRank(); loadRuns(); }
+  if (S._watch && !runs.read) watchFinish();
+  if (was.read && !runs.read && !S._watch) { loadSources(); if (S.cur) loadRank(); loadRuns(); }
   if (was.dl && !runs.dl) { loadItems(); loadSources(); loadRuns(); }
   // 抓取进行中也每隔一会儿刷新排序：边翻边落库，先看到的先能挑
   if (collectingCur() && (Date.now() - (S._rankAt || 0) > 8000)) loadRank(true);
@@ -353,12 +354,23 @@ function renderStatus() {
   S._was = { read: !!runs.read, dl: !!runs.dl };
   schedule();
 }
+// 手动「筛选作品」的收尾：找到点击之后开始、已经结束的那条 collect，刷新排序；失败就弹出原因
+async function watchFinish() {
+  const since = S._watch;
+  await loadRuns();
+  const r = (S.runs || []).find(x => x.kind === 'collect' && new Date(x.started_at).getTime() >= since);
+  if (!r || r.status === 'running' || S._watch !== since) return;
+  S._watch = null;
+  loadSources(); if (S.cur) loadRank();
+  if (r.status === 'failed' && r.error) showToast(r.error, 'err');
+}
 let _timer = null;
 function schedule() {
   clearTimeout(_timer);
   if (document.hidden) return;
   const st = S.status || {}; const runs = st.runs || {};
-  _timer = setTimeout(loadStatus, runs.read || runs.dl ? 2000 : 30000);
+  _timer = setTimeout(loadStatus, runs.read || runs.dl || S._watch ? 2000 : 30000);
+  if (S._watch && Date.now() - S._watch > 15 * 60e3) S._watch = null;   // 兜底：别一直快轮询
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStatus(); });
 
@@ -377,6 +389,7 @@ function srcRow(s) {
   if (c.pending) parts.push(`排队 ${c.pending}`);
   if (c.ignored) parts.push(`忽略 ${c.ignored}`);
   if (c.failed) parts.push(`失败 ${c.failed}`);
+  if (c.missing) parts.push(`<span data-tip="作者已删掉或设成不可见，上次筛选时主页上没有了">已消失 ${c.missing}</span>`);
   let meta = parts.join(' · ') || '还没有作品';
   if (s.feeds_count) meta += ` · 共 ${s.feeds_count}`;
   let extra = '';
@@ -558,7 +571,9 @@ async function collect() {
   if (!S.cur) return;
   if (!wxReady()) { showToast('执行端离线或视频号页面未连接：先看库里已有的数据', 'err'); return; }
   try { await post('/sources/' + encodeURIComponent(S.cur) + '/collect'); showToast('开始拉取全部作品', 'ok');
-    S._was = { ...(S._was || {}), read: true }; setTimeout(loadStatus, 800); }
+    // 作品少的作者 1–2 秒就抓完，靠「上次看到在跑、这次没了」会漏掉收尾。
+    // 记下点击时刻，等运行记录里出现这之后开始、已结束的那条为止（见 watchFinish）
+    S._watch = Date.now() - 5000; setTimeout(loadStatus, 800); }
   catch (e) { showToast(e.detail && e.detail.busy ? '执行端正忙（检测或另一个作者的抓取），等它结束再点' : errMsg(e), 'err'); }
 }
 // 正在抓的是不是当前这个作者
@@ -594,13 +609,14 @@ function renderPick() {
   const head = `<div class="pick-head">
       <span class="who">${esc(src.name || src.input || '')}</span>
       <span class="small muted" data-tip="待筛 = 还没下载也没忽略的作品；库里共 ${known}${src.feeds_count ? `，主页显示 ${src.feeds_count}` : ''}">
-        待筛 ${r.total} · 已下/排队 ${done} · 忽略 ${c.ignored || 0}</span>
+        待筛 ${r.total} · 已下/排队 ${done} · 忽略 ${c.ignored || 0}${c.missing ? ` · 已消失 ${c.missing}` : ''}</span>
       <span class="grow"></span>
       <span class="small muted">${collecting ? '正在抓取…' : coll}</span>
       <button class="btn ${src.collected_at ? 'btn-ghost' : 'btn-primary'}" onclick="collect()" ${collecting ? 'disabled' : ''} title="去执行端拉取 TA 的全部作品、刷新互动数，再重新排序">筛选作品</button>
     </div>`;
+  const err = !collecting && src.last_scan_error ? `<div class="warn" style="margin:-4px 0 10px">上次筛选失败：${esc(src.last_scan_error)}</div>` : '';
   if (!r.items.length) {
-    box.innerHTML = head + `<div class="pick-empty">${collecting ? '正在翻作者主页，稍等几秒…' : r.total === 0 && known ? '这个作者的作品都表过态了 ✓' : '还没有作品数据。执行端在线时点「筛选作品」。'}</div>`;
+    box.innerHTML = head + err + `<div class="pick-empty">${collecting ? '正在翻作者主页，稍等几秒…' : r.total === 0 && known ? '这个作者的作品都表过态了 ✓' : '还没有作品数据。执行端在线时点「筛选作品」。'}</div>`;
     return;
   }
   const cards = r.items.map(w => {
@@ -627,7 +643,7 @@ function renderPick() {
       <button class="btn btn-ghost" onclick="goPage(${r.page - 1})" ${r.page <= 1 ? 'disabled' : ''}>上一页</button>
       <span class="muted">第 ${r.page} / ${pages} 页</span>
       <button class="btn btn-ghost" onclick="goPage(${r.page + 1})" ${r.page >= pages ? 'disabled' : ''}>下一页</button></div>` : '';
-  box.innerHTML = head + `<div class="grid">${cards}</div>${pager}<div class="selbar" id="selbar"></div>`;
+  box.innerHTML = head + err + `<div class="grid">${cards}</div>${pager}<div class="selbar" id="selbar"></div>`;
   renderSelbar();
 }
 function goPage(p) { S.page = p; S.sel.clear(); S.anchor = null; loadRank(); document.getElementById('pick').scrollIntoView({ behavior: 'smooth' }); }
