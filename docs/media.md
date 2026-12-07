@@ -38,6 +38,17 @@
 **为什么用 ltaoo**：有完整的本地 HTTP API（`/api/channels/*`、`/api/v1/download_task/*`，
 OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；Windows / Linux 都有。
 
+## 日常使用：视频号页面要一直开着
+
+「视频号页面已连接」= 微信里的视频号页面和下载器之间有一条活的连接（ltaoo 的 `Available()` 就是
+「当前连着的页面数 > 0」）。抓取、检测、取作品详情全都**借这个页面调接口**；下载时每个作品开始前也要先
+经它取一次最新的 `feed/profile`（CDN 链接带 token 会过期）。所以：
+
+- 视频号窗口**关掉**＝断开：筛选立刻失败；下载中关掉，已经开始的那几个会下完，还没开始的会失败
+  （可重试，「全部重试」即可）；每 30 分钟的新作品检测也会跳过。
+- 窗口最小化、切到别的程序不影响（页面还在）。
+- 都弄完了再关。
+
 ## 一次性准备：Windows 执行端
 
 1. 前提：WSL2 开 `networkingMode=mirrored`，WSL 里有 `python3`、`ffmpeg`、`openssl`，服务器能 ssh 进 WSL。
