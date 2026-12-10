@@ -62,8 +62,8 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 .page-chip.accent { background: var(--accent); }
 .content { flex: 1; overflow: auto; }
 .page { padding: 20px 22px 40px; max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-/* 旧页面：iframe 不透明，光斑透不进去，只跟着换实色 */
-.embed { width: 100%; height: 100%; border: 0; display: block; background: var(--bg); }
+/* 旧页面：iframe 透明，外壳的光斑从后面透出来；旧页面那边的玻璃层见 theme.css 末尾 html.in-shell */
+.embed { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
 
 /* ── 侧边栏 ── */
 .sidebar {

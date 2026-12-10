@@ -24,10 +24,11 @@
  * 配色：Crisp（2026-12 从「暖黑纸墨」改来，参考 Obsidian 插件 Crisp Pulse）
  *
  * 深色 = 蓝紫夜底 + 几团彩色光斑 + 半透明卡片；浅色 = 灰暖纸底 + 细颗粒 + 近白卡片。
- * 光斑、玻璃卡片、颗粒只有新前端（web/src）用得上：旧页面在 iframe 里，iframe
- * 不透明，背景透不进去 —— 所以下面分两组：
+ * 下面分两组：
  *   1. 实色语义变量（--bg/--surface/... 与状态色）：新旧页面共用，旧页面换色只靠它们。
- *   2. 玻璃变量（--glass*、--page-backdrop）：只有新前端引用。
+ *   2. 玻璃变量（--glass*、--page-backdrop）：新前端引用；旧页面只在嵌进外壳时经由
+ *      本文件末尾的 html.in-shell 那层用到（iframe 透明，透出外壳的光斑）。
+ *      单独打开的旧页面仍是实色。
  *
  * 状态色仍按「保色相、按底色重算明度」取值。判据：正文/图标 ≥4.5，大字与装饰 ≥3，
  * 而且要在**最坏的底**上算 —— 深色的最坏底是「半透明卡片叠在最浓那团光斑上」，
@@ -175,3 +176,44 @@
     color-scheme: light;
   }
 }
+
+/* ── 旧页面嵌在新外壳里时的质感层 ──
+   外壳在 iframe 加载完时给旧页面的 <html> 加 .in-shell（web/src/pages/Embedded.tsx），
+   单独打开旧页面不受影响。选择器都带 html.in-shell 前缀，特异性高过旧页面自己的 .panel/.btn，
+   不用 !important；但会盖掉旧页面的 :hover/.active，所以下面凡是改了边框/底色的，都显式排除
+   了状态类，并补回自己的 hover。iframe 能透出外壳光斑的前提：iframe 文档底色透明，且两边
+   color-scheme 一致（不一致时浏览器会给 iframe 垫一层不透明底）——两边读的都是这份文件，天然一致。 */
+html.in-shell, html.in-shell body { background: transparent; }
+html.in-shell header, html.in-shell #page-nav {
+  background: var(--glass-bar); border-bottom-color: var(--glass-edge);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+}
+/* 外层卡片 → 玻璃；卡片里再套的卡片 → 无边框内槽 */
+html.in-shell .panel, html.in-shell .card:not(.sel) {
+  background: var(--glass); border-color: var(--glass-edge); border-radius: 18px; box-shadow: var(--glass-shadow);
+}
+html.in-shell .panel .panel, html.in-shell .scard {
+  background: var(--glass-well); border-color: transparent; border-radius: 13px; box-shadow: none;
+}
+/* 媒体页的 .card 是封面格子，不是面板：只换圆角，不上玻璃 */
+html.in-shell .grid > .card { background: var(--glass-well); border-radius: 13px; box-shadow: none; }
+/* 普通按钮去描边、改浅底块；有语义色的（primary/danger/success）和 ghost 保持原样 */
+html.in-shell .btn:not(.btn-primary):not(.btn-danger):not(.btn-success):not(.btn-ghost) {
+  border-color: transparent; background: var(--glass-raised); border-radius: 9px;
+}
+html.in-shell .btn:not(.btn-primary):not(.btn-danger):not(.btn-success):not(.btn-ghost):hover:not(:disabled) {
+  background: var(--seg-on); color: var(--text);
+}
+/* 筛选标签：未选中的去描边；选中/排除/好坏这些靠颜色表意的状态不动 */
+html.in-shell :is(.chip, .mchip, .ph-chip, .av-actor-chip, .av-tag-chip):not(.active):not(.selected):not(.excluded):not(.good):not(.bad) {
+  border-color: transparent; background: var(--glass-raised);
+}
+html.in-shell :is(.chip, .mchip, .ph-chip, .av-actor-chip, .av-tag-chip):not(.active):not(.selected):not(.excluded):not(.good):not(.bad):not(.disabled):hover {
+  background: var(--seg-on); color: var(--text);
+}
+/* 账单的环形图：原来用一块 --surface 实心圆盖住中间挖洞，放到半透明卡片上会露出一块色斑，改成真挖空 */
+html.in-shell .donut {
+  -webkit-mask: radial-gradient(circle closest-side, transparent 46%, #000 calc(46% + .5px));
+  mask: radial-gradient(circle closest-side, transparent 46%, #000 calc(46% + .5px));
+}
+html.in-shell .donut::after { display: none; }

@@ -16,7 +16,12 @@ export function Embedded(p: { src: string; title: string }) {
       {!loaded && <div style={{ position: 'absolute', inset: 0, padding: '22px' }}><Skeleton lines={6} h={18} /></div>}
       <iframe ref={ref} class="embed" src={p.src} title={p.title}
         style={{ visibility: loaded ? 'visible' : 'hidden' }}
-        onLoad={() => { setLoaded(true); if (ref.current?.contentDocument) applyTheme(ref.current.contentDocument, themeMode.value); }} />
+        onLoad={() => {
+          const doc = ref.current?.contentDocument;
+          // in-shell：打开 theme.css 末尾那层玻璃质感（只在嵌入时生效，单独打开旧页面不变）
+          if (doc) { doc.documentElement.classList.add('in-shell'); applyTheme(doc, themeMode.value); }
+          setLoaded(true);
+        }} />
     </div>
   );
 }
