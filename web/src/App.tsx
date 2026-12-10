@@ -60,7 +60,7 @@ function Topbar() {
   return (
     <header class="topbar">
       <button class="btn ghost sm show-mobile" onClick={() => (mobileOpen.value = true)} aria-label="打开导航">☰</button>
-      <h1>{item?.icon} {item?.title ?? '系统'}</h1>
+      <h1>{item?.title ?? '系统'}</h1>
       {(pageChips.value[id] ?? []).map((c) => (
         <button key={c.id} class={`page-chip ${c.tone}`} title={c.title} onClick={() => clickPageChip(id, c.id)}>{c.label}</button>
       ))}

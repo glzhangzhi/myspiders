@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'preact/hooks';
+import { glyph } from '../ui/icons';
 import { useLocation } from 'preact-iso';
 import { Overlay } from '../ui';
 import { navItems } from './nav';
@@ -48,7 +49,7 @@ export function Palette(p: { onClose: () => void; onSpiders: () => void; onTools
         <ul role="listbox">
           {list.map((c, i) => (
             <li key={c.id} role="option" aria-selected={i === sel} class={i === sel ? 'sel' : ''} onMouseEnter={() => setSel(i)} onClick={() => run(c)}>
-              <span>{c.icon}</span><span>{c.label}</span>{c.hint && <span class="hint">{c.hint}</span>}
+              <span class="pal-ico">{glyph(c.icon)}</span><span>{c.label}</span>{c.hint && <span class="hint">{c.hint}</span>}
             </li>
           ))}
           {!list.length && <li class="muted">没有匹配的命令</li>}

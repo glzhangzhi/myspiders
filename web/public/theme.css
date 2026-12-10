@@ -21,127 +21,157 @@
  * 旧页面（iframe 内）由外壳同步 data-theme，见 web/src/lib/theme.ts。
  *
  * ─────────────────────────────────────────────────────────────────────
- * 配色：暖黑纸墨（2026-10 从 GitHub 深色 #0d1117 迁来）
+ * 配色：Crisp（2026-12 从「暖黑纸墨」改来，参考 Obsidian 插件 Crisp Pulse）
  *
- * 来源是一套为**暖白纸底**设计的 Obsidian 配色（纸 #faf7f1 / 墨 #3d3730 /
- * 青锚 #0e6e63 / 藏蓝 #1d345c / 玫红 #ce5567 / 琥珀 #9c6b1e）。
+ * 深色 = 蓝紫夜底 + 几团彩色光斑 + 半透明卡片；浅色 = 灰暖纸底 + 细颗粒 + 近白卡片。
+ * 光斑、玻璃卡片、颗粒只有新前端（web/src）用得上：旧页面在 iframe 里，iframe
+ * 不透明，背景透不进去 —— 所以下面分两组：
+ *   1. 实色语义变量（--bg/--surface/... 与状态色）：新旧页面共用，旧页面换色只靠它们。
+ *   2. 玻璃变量（--glass*、--page-backdrop）：只有新前端引用。
  *
- * ⚠️ 那套 hex **不能照搬到深色底**，这是本次最重要的判据：它们是按纸底的
- *    明度调的，挪到暗底上对比度直接崩——实测在 #1c1a19 上，青绿 #0e6e63
- *    只有 2.55、藏蓝 #1d345c 只有 1.26（正文需 ≥4.5，1.26 近乎看不见）。
- *    藏蓝在纸上的角色是「最深一级标题」，这个角色在暗底上根本不成立。
- *
- * 正确的迁移方式是原图自己第 05 条说的「深浅色是同一个人、换光线不换皮肤」：
- *    **保留色相，只重算明度**。下面每个色的 HSL 色相与原值偏差 ≤6°
- *    （teal 4.5° / rose 0.9° / amber 2.4° / navy 5.7° / purple 0.2°），
- *    明度则拉到与旧 GitHub 配色相当的对比度档位，所以换色不会让任何
- *    原本看得清的东西变得看不清。
- *
- * 改这里的色值前，先用对比度验证：正文/图标 ≥4.5，大字与纯装饰 ≥3。
+ * 状态色仍按「保色相、按底色重算明度」取值。判据：正文/图标 ≥4.5，大字与装饰 ≥3，
+ * 而且要在**最坏的底**上算 —— 深色的最坏底是「半透明卡片叠在最浓那团光斑上」，
+ * 不是 --bg。数值见下面 --page-backdrop 的注释。
  */
 :root {
-  /* ── 底与面：三层递进，越靠前景越亮 ──
-     暖黑而非冷蓝黑：底色与文字同属一套冷暖，久看更松弛（原图第 01、02 条）。
-     三层间对比度只有 1.1 左右是刻意的——层次靠微差和边框表达，
-     拉大会让卡片像「浮在深色底上的浅色块」，整页变花。 */
-  --bg:        #1c1a19;
-  --surface:   #262322;
-  --surface2:  #322e2b;
-  --border:    #403a36;
+  /* ── 底与面：实色，旧页面直接用；三层间刻意只差一点点，层次靠边框和微差 ── */
+  --bg:        #12131f;
+  --surface:   #1b1d2c;
+  --surface2:  #252839;
+  --border:    #33364a;
 
-  /* ── 墨：暖白与暖灰，不是纯白、也不是冷灰 ──
-     纯白(#fff)在暗底上对比度最高但久看最累，与原图第 02 条同理。 */
-  --text:      #e8e2d9;   /* on --bg 13.5 */
-  --text-dim:  #9a938a;   /* on --bg  5.7 */
+  /* ── 墨：偏冷的白与灰，跟底色同一冷暖 ── */
+  --text:      #e6e7ef;   /* on --bg 15.0 */
+  --text-dim:  #a3a6bb;   /* on --bg 7.7 */
 
   /* ── 锚色：青绿 ──
-     原图第 04 条「暖底放一个冷锚」：暖色调里唯一的冷色，天然吸引视线。
      用在**要被看见**的地方——主按钮、选中态、刷选框、链接高亮。
+     ⚠️ 锚色是 --accent，不是 --green。全站 var(--green) 全部表示「成功/在线/正常」
+        （连接灯、开关、成功 toast、爬虫状态点），让它兼任强调会让全站绿点集体变青。
+     --success 是 --green 的同值别名，新代码表达「成功态」时用它。 */
+  --accent:    #5cc8c1;   /* on --bg 9.2 */
+  --green:     #6fcf8f;   /* 成功/在线/正常；on --bg 9.7 */
+  --success:   #6fcf8f;
 
-     ⚠️ 锚色是 --accent，不是 --green。曾想让 --green 兼任，实测全站
-        109 处 var(--green) **全部**是「成功/在线/正常」（连接灯、开关、
-        成功 toast、爬虫状态点），没有一处是通用强调 —— 让它兼任等于
-        把一个已有语义劫持掉，全站绿点会集体变青。锚色另起一个名字，
-        109 处一行不用改。
-     --success 是 --green 的别名，给新代码表达「成功态」时用，
-        语义比「绿」更准；两者同值，混用不会出现观感差异。 */
-  --accent:    #5fb3a3;   /* 青锚，原 #0e6e63 提亮；on --bg 7.0 */
-  --green:     #6fbf8a;   /* 成功/在线/正常；on --bg 7.8 */
-  --success:   #6fbf8a;   /* 同上，语义别名 */
-
-  /* ── 其余状态色：原图色相谱重算明度 ── */
-  --red:       #e0707f;   /* 玫红，原 #ce5567；on --bg 5.6 */
-  --yellow:    #d9a441;   /* 琥珀，原 #9c6b1e；on --bg 7.7 */
-  --blue:      #7fa8d8;   /* 藏蓝，原 #1d345c 大幅提亮；on --bg 7.0 */
-  --purple:    #a98fd0;   /* 二级紫，原 #52377a；on --bg 6.2 */
+  --red:       #f2838e;   /* on --bg 7.4 */
+  --yellow:    #e3ac4a;   /* on --bg 9.0 */
+  --blue:      #8db4f2;   /* on --bg 8.7 */
+  --purple:    #b9a4f3;   /* on --bg 8.5 */
 
   /* --grey 是哑色（禁用、未连接、无数据），**刻意不满足正文对比度**：
-     它的职责就是「在场但不争取注意力」。拉亮会让灰点和绿点一样显眼，
-     而连接状态灯的全部意义在于两者有区别。 */
-  --grey:      #5a534c;
+     职责是「在场但不争取注意力」，拉亮会让灰点和绿点一样显眼。 */
+  --grey:      #565a70;
 
-  /* ── 状态底色：同色相极低透明度，用于整行/整块的轻量着色 ──
-     用 rgba 而非实色，是为了叠在 --surface 和 --bg 上都成立。 */
-  --red-bg:    rgba(224,112,127,.10);
-  --green-bg:  rgba(111,191,138,.10);   /* 配 --green 成功绿，不是锚色 */
-  --accent-bg: rgba(95,179,163,.10);
-  --blue-bg:   rgba(127,168,216,.10);
-  --yellow-bg: rgba(217,164,65,.10);
-  --purple-bg: rgba(169,143,208,.10);
+  /* ── 状态底色：同色相低透明度，叠在 --surface 和 --bg 上都成立 ── */
+  --red-bg:    rgba(242,131,142,.13);
+  --green-bg:  rgba(111,207,143,.12);   /* 配 --green 成功绿，不是锚色 */
+  --accent-bg: rgba(92,200,193,.12);
+  --blue-bg:   rgba(141,180,242,.12);
+  --yellow-bg: rgba(227,172,74,.12);
+  --purple-bg: rgba(185,164,243,.12);
+
+  /* ── 玻璃（只有新前端用）──
+     卡片不开 backdrop-filter：底下的光斑本来就是糊的，再模糊一遍看不出差别，
+     却让每张卡片都成为一个合成层，手机上滚动会掉帧。只有侧栏、顶栏、抽屉这些
+     「下面有清晰内容滚过」的面才开模糊。 */
+  --glass:        rgba(21,23,38,.58);    /* 外层卡片 */
+  --glass-well:   rgba(5,6,12,.30);      /* 卡片里的内槽（比外层更深一级），不画边框 */
+  --glass-raised: rgba(255,255,255,.055);/* 分段控件选中项、指标格 */
+  --glass-edge:   rgba(255,255,255,.09); /* 1px 高光边：只给外层卡片和浮层 */
+  --glass-line:   rgba(255,255,255,.06); /* 表格行线这类分隔，比高光边更淡 */
+  --glass-shadow: 0 1px 0 rgba(255,255,255,.05) inset, 0 12px 40px rgba(0,0,0,.28);
+  --glass-bar:    rgba(16,17,28,.66);    /* 侧栏/顶栏，配 backdrop-filter */
+  --ico-tint:     #a3a6bb;               /* 图标方块里的线条图标 */
+  --seg-on:       rgba(255,255,255,.11); /* 分段控件选中项 */
+  /* 光斑：只用冷色系的四团（紫/蓝/青/品红），饱和、面积大、彼此重叠成连续色面。
+     暖色（橙）不要加：在深底上和紫红混出来是褐色，看着像污渍——第一版就栽在这。
+     对比度按最坏的底算：四团在中间叠到一起时，半透明卡片合成约 #2f316e，
+     text 9.5 / text-dim 4.9 / accent 5.9 / green 6.2 / red 4.7 / yellow 5.8 / blue 5.6 / purple 5.4。
+     要再加浓光斑先重算这一行（/tmp 下没有脚本就按 WCAG 公式算），red 和 text-dim 最先跌破 4.5。 */
+  --page-backdrop:
+    radial-gradient(64vmax 52vmax at 4% 0%,     rgba(109,74,255,.50), transparent 64%),
+    radial-gradient(56vmax 48vmax at 100% 6%,   rgba(47,107,255,.42), transparent 64%),
+    radial-gradient(60vmax 50vmax at 90% 100%,  rgba(20,184,166,.36), transparent 64%),
+    radial-gradient(50vmax 44vmax at 16% 100%,  rgba(224,70,138,.34), transparent 64%),
+    #10111c;
 }
 
 /* ─────────────────────────────────────────────────────────────────────
- * 浅色：回到原图的暖白纸底。这里才是那套 hex 的本来位置 —— 但深色里提亮过的
- * 状态色不能直接搬回来（同一个理由反过来），逐个在纸底上重算到 ≥4.5：
- *   on --bg #faf7f1：text 11.0 / text-dim 6.1 / accent 5.7 / green 5.6 /
- *   red 5.7 / yellow 5.5 / blue 7.7 / purple 7.4；--grey 照旧刻意低于标准。
+ * 浅色：灰暖纸底 + 细颗粒，卡片近白，内槽更白（与深色相反：深色内槽更深，
+ * 浅色内槽更亮，都是「往里一层」）。状态色在最坏的底（纸底 --bg）上算 ≥4.5：
+ *   on #eeebe4：text 10.7 / text-dim 5.5 / accent 5.4 / green 5.0 /
+ *   red 5.1 / yellow 5.3 / blue 7.0 / purple 6.6；--grey 照旧刻意低于标准。
  * ───────────────────────────────────────────────────────────────────── */
 :root[data-theme="light"] {
-  --bg:        #faf7f1;
-  --surface:   #ffffff;
-  --surface2:  #f1ece3;
-  --border:    #e2dacd;
-  --text:      #3d3730;
-  --text-dim:  #655d53;
-  --accent:    #0e6e63;
+  --bg:        #eeebe4;
+  --surface:   #f6f4ef;
+  --surface2:  #e7e3da;
+  --border:    #dcd6ca;
+  --text:      #37322c;
+  --text-dim:  #645c52;
+  --accent:    #0d6b61;
   --green:     #2a7043;
   --success:   #2a7043;
   --red:       #ad3a47;
-  --yellow:    #8a5a12;
+  --yellow:    #85560f;
   --blue:      #1d4f8a;
   --purple:    #5e4290;
   --grey:      #a39a8f;
   --red-bg:    rgba(173,58,71,.08);
   --green-bg:  rgba(42,112,67,.08);
-  --accent-bg: rgba(14,110,99,.08);
+  --accent-bg: rgba(13,107,97,.08);
   --blue-bg:   rgba(29,79,138,.08);
-  --yellow-bg: rgba(138,90,18,.08);
+  --yellow-bg: rgba(133,86,15,.08);
   --purple-bg: rgba(94,66,144,.08);
+  --glass:        rgba(246,244,239,.92);
+  --glass-well:   rgba(255,255,255,.78);
+  --glass-raised: rgba(55,50,44,.045);
+  --glass-edge:   rgba(55,50,44,.07);
+  --glass-line:   rgba(55,50,44,.07);
+  --ico-tint:     #645c52;
+  --seg-on:       #ffffff;
+  --glass-shadow: 0 1px 2px rgba(55,50,44,.05), 0 8px 24px rgba(55,50,44,.06);
+  --glass-bar:    rgba(238,235,228,.82);
+  --page-backdrop: var(--paper-grain), #eeebe4;
   color-scheme: light;
 }
-:root { color-scheme: dark; }
+:root {
+  color-scheme: dark;
+  /* 纸张颗粒：feTurbulence 噪点，透明度很低，只在浅色里用 */
+  --paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .2 0 0 0 0 .18 0 0 0 0 .15 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
 @media (prefers-color-scheme: light) {
   :root[data-theme="auto"] {
-    --bg:        #faf7f1;
-    --surface:   #ffffff;
-    --surface2:  #f1ece3;
-    --border:    #e2dacd;
-    --text:      #3d3730;
-    --text-dim:  #655d53;
-    --accent:    #0e6e63;
+    --bg:        #eeebe4;
+    --surface:   #f6f4ef;
+    --surface2:  #e7e3da;
+    --border:    #dcd6ca;
+    --text:      #37322c;
+    --text-dim:  #645c52;
+    --accent:    #0d6b61;
     --green:     #2a7043;
     --success:   #2a7043;
     --red:       #ad3a47;
-    --yellow:    #8a5a12;
+    --yellow:    #85560f;
     --blue:      #1d4f8a;
     --purple:    #5e4290;
     --grey:      #a39a8f;
     --red-bg:    rgba(173,58,71,.08);
     --green-bg:  rgba(42,112,67,.08);
-    --accent-bg: rgba(14,110,99,.08);
+    --accent-bg: rgba(13,107,97,.08);
     --blue-bg:   rgba(29,79,138,.08);
-    --yellow-bg: rgba(138,90,18,.08);
+    --yellow-bg: rgba(133,86,15,.08);
     --purple-bg: rgba(94,66,144,.08);
+    --glass:        rgba(246,244,239,.92);
+    --glass-well:   rgba(255,255,255,.78);
+    --glass-raised: rgba(55,50,44,.045);
+    --glass-edge:   rgba(55,50,44,.07);
+    --glass-line:   rgba(55,50,44,.07);
+    --ico-tint:     #645c52;
+    --seg-on:       #ffffff;
+    --glass-shadow: 0 1px 2px rgba(55,50,44,.05), 0 8px 24px rgba(55,50,44,.06);
+    --glass-bar:    rgba(238,235,228,.82);
+    --page-backdrop: var(--paper-grain), #eeebe4;
     color-scheme: light;
   }
 }

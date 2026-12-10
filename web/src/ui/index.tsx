@@ -1,12 +1,81 @@
 import type { ComponentChildren, JSX } from 'preact';
+import { glyph } from './icons';
 import { useEffect } from 'preact/hooks';
 
-export function Card(p: { title?: ComponentChildren; sub?: ComponentChildren; children: ComponentChildren; class?: string; style?: JSX.CSSProperties }) {
+// 标题开头的 emoji（「💾 备份」）自动放进左边的图标方块；没有 emoji 的标题就不画方块。
+const LEAD_ICON = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*(.*)$/su;
+
+export function splitIcon(title: ComponentChildren): [string | null, ComponentChildren] {
+  if (typeof title !== 'string') return [null, title];
+  const m = LEAD_ICON.exec(title);
+  return m && m[2] ? [m[1], m[2]] : [null, title];
+}
+
+/** 外层卡片：图标方块 + 标题（+ 一行说明）+ 右侧附注。内容里要再分一层就套 <Well>。 */
+export { Icon, glyph } from './icons';
+
+export function Card(p: { title?: ComponentChildren; icon?: ComponentChildren; desc?: ComponentChildren; sub?: ComponentChildren; children: ComponentChildren; class?: string; style?: JSX.CSSProperties }) {
+  const [autoIcon, title] = splitIcon(p.title);
+  const icon = glyph(p.icon ?? autoIcon, 17);
   return (
     <section class={`card ${p.class ?? ''}`} style={p.style}>
-      {p.title && <h3>{p.title}{p.sub && <span class="sub">{p.sub}</span>}</h3>}
+      {p.title && (
+        <header class="card-head">
+          {icon && <span class="card-icon" aria-hidden="true">{icon}</span>}
+          <div class="card-title">
+            <h3>{title}</h3>
+            {p.desc && <div class="card-desc">{p.desc}</div>}
+          </div>
+          {p.sub && <div class="card-sub">{p.sub}</div>}
+        </header>
+      )}
       {p.children}
     </section>
+  );
+}
+
+/** 卡片里的内槽：比外层再深（深色）或再亮（浅色）一级。label 是左上角的小标题，right 放在同一行右侧。 */
+export function Well(p: { label?: ComponentChildren; right?: ComponentChildren; children: ComponentChildren; class?: string; style?: JSX.CSSProperties }) {
+  return (
+    <div class={`well ${p.class ?? ''}`} style={p.style}>
+      {(p.label || p.right) && <div class="well-label"><span>{p.label}</span>{p.right && <span class="right">{p.right}</span>}</div>}
+      {p.children}
+    </div>
+  );
+}
+
+/** 右上角的小胶囊，放计数或分值（「3 / 8」「13.8 分」）。 */
+export function Pill(p: { tone?: 'dim' | 'red' | 'yellow' | 'green'; children: ComponentChildren; tip?: string }) {
+  return <span class={`pill ${p.tone ?? ''}`} data-tip={p.tip}>{p.children}</span>;
+}
+
+/** 指标格：图标方块 + 小字标签 + 大号数字 + 小号单位（+ 一行附注）。放进 <div class="metrics"> 排成网格。 */
+export function Metric(p: { icon?: ComponentChildren; label: ComponentChildren; value: ComponentChildren; unit?: ComponentChildren; sub?: ComponentChildren; color?: string; tip?: string }) {
+  return (
+    <div class="metric" data-tip={p.tip}>
+      {p.icon && <span class="m-icon" aria-hidden="true">{glyph(p.icon, 15)}</span>}
+      <div class="m-body">
+        <span class="m-label">{p.label}</span>
+        <span class="m-value" style={p.color ? { color: `var(--${p.color})` } : undefined}>{p.value}{p.unit && <span class="m-unit">{p.unit}</span>}</span>
+        {p.sub && <span class="m-sub">{p.sub}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 分段条：各段按 value 占比并排，下面一行图例。color 是主题变量名（不带 --）。 */
+export function SegBar(p: { parts: { label: string; value: number; color: string; fmt?: string }[]; legend?: boolean }) {
+  const parts = p.parts.filter((x) => x.value > 0);
+  const total = parts.reduce((a, b) => a + b.value, 0) || 1;
+  return (
+    <div class="col" style={{ gap: '8px' }}>
+      <div class="segbar">
+        {parts.map((x) => <span key={x.label} data-tip={`${x.label}：${x.fmt ?? x.value}`} style={{ flex: `${x.value / total} 1 0`, background: `var(--${x.color})` }} />)}
+      </div>
+      {p.legend !== false && (
+        <div class="legend">{parts.map((x) => <span key={x.label}><i style={{ background: `var(--${x.color})` }} />{x.label} {x.fmt ?? x.value}</span>)}</div>
+      )}
+    </div>
   );
 }
 
