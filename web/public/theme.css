@@ -34,6 +34,26 @@
  * 而且要在**最坏的底**上算 —— 深色的最坏底是「半透明卡片叠在最浓那团光斑上」，
  * 不是 --bg。数值见下面 --page-backdrop 的注释。
  */
+/* 等宽数字：只覆盖数字和数字旁边的几个符号（unicode-range），放在正文字体栈最前。
+ * 这样全站「13.8 分」「3 / 8」「12:05」里的数字自动变等宽，汉字和英文单词照旧走系统字体，
+ * 不必给每个数字套 class。字体放在 public/fonts、在这里声明，是因为旧页面也要用：
+ * 相对 URL 按 theme.css 自己的地址解析，新外壳和旧页面拿到的都是 /dashboard/fonts/…。只有拉丁子集（40 KB），首次出现数字时才下载。 */
+@font-face {
+  font-family: "Crisp Num";
+  src: url("fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 100 800; font-display: swap;
+  unicode-range: U+0025, U+002B-002F, U+0030-003A, U+00B7;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 100 800; font-display: swap;
+  unicode-range: U+0000-00FF, U+2000-206F, U+2190-21FF;
+}
+:root {
+  --font-ui: "Crisp Num", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", monospace;
+}
 :root {
   /* ── 底与面：实色，旧页面直接用；三层间刻意只差一点点，层次靠边框和微差 ── */
   --bg:        #12131f;
@@ -217,3 +237,14 @@ html.in-shell .donut {
   mask: radial-gradient(circle closest-side, transparent 46%, #000 calc(46% + .5px));
 }
 html.in-shell .donut::after { display: none; }
+/* 字体：数字走 Crisp Num（等宽、细），和新前端一致 */
+html.in-shell body { font-family: var(--font-ui); }
+/* 各页的大数字：原来是粗体无衬线，统一成细的等宽数字。新页面加大数字用 .bignum/.metric，不必加到这里 */
+html.in-shell :is(.scard .val, .donut-mid .v, .qn b, .pipe-n, .rv-score, .legend .v) {
+  font-family: var(--font-mono); font-weight: 400; letter-spacing: -.3px;
+}
+html.in-shell :is(.hero-num, .speed-num, .hero .value) {
+  font-family: var(--font-mono); font-weight: 300; letter-spacing: -1px;
+}
+/* 表格：行间线改成细淡线（只改颜色，旧页面「最后一行不画线」的规则照旧生效）；表头那条保留实线 */
+html.in-shell table td { border-bottom-color: var(--glass-line); }

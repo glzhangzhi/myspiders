@@ -24,11 +24,11 @@ main.page { padding:16px 20px 40px; }
 .btn:hover { color:var(--text); border-color:var(--text-dim); }
 .btn:disabled { opacity:.3; cursor:not-allowed; }
 .btn-sm { padding:3px 10px; font-size:11px; }
-.btn-primary { background:var(--blue); color:#fff; border-color:var(--blue); }
+.btn-primary { background:var(--blue); color:var(--bg); border-color:var(--blue); }
 .btn-primary:hover { opacity:.9; }
 .btn-danger { color:var(--red); border-color:var(--red); }
-.btn-danger:hover { background:var(--red); color:#fff; }
-.btn-success { background:var(--green); color:#fff; border-color:var(--green); }
+.btn-danger:hover { background:var(--red); color:var(--bg); }
+.btn-success { background:var(--green); color:var(--bg); border-color:var(--green); }
 .btn-ghost { border-color:transparent; }
 
 .panel { background:var(--surface); border:1px solid var(--border); border-radius:10px;
@@ -61,7 +61,7 @@ label.inline { display:flex; align-items:center; gap:5px; font-size:12px; color:
   border:1px solid var(--border); background:var(--bg); color:var(--text-dim);
   transition:all .12s; user-select:none; }
 .chip:hover { border-color:var(--text-dim); color:var(--text); }
-.chip.active { background:var(--blue); border-color:var(--blue); color:#fff; }
+.chip.active { background:var(--blue); border-color:var(--blue); color:var(--bg); }
 .chip.dim { opacity:.35; }
 .chip .cnt { opacity:.6; margin-left:3px; font-size:10px; }
 
@@ -78,17 +78,17 @@ label.inline { display:flex; align-items:center; gap:5px; font-size:12px; color:
 .rcard-tags { display:flex; flex-wrap:wrap; gap:4px; }
 .minitag { font-size:10px; padding:1px 6px; border-radius:8px; background:var(--surface2);
   color:var(--text-dim); border:1px solid var(--border); }
-.minitag.m { color:var(--blue); border-color:rgba(88,166,255,.3); }
-.minitag.f { color:var(--yellow); border-color:rgba(210,153,34,.3); }
-.minitag.i { color:var(--green); border-color:rgba(63,185,80,.3); }
+.minitag.m { color:var(--blue); border-color:color-mix(in srgb, var(--blue) 30%, transparent); }
+.minitag.f { color:var(--yellow); border-color:color-mix(in srgb, var(--yellow) 30%, transparent); }
+.minitag.i { color:var(--green); border-color:color-mix(in srgb, var(--green) 30%, transparent); }
 .rcard-fav { position:absolute; top:9px; right:10px; font-size:13px; opacity:.5; }
 .rcard-fav.on { opacity:1; }
 /* 「我的」= 自己录入 / AI 转换的，区别于批量导入的公开菜谱库 */
 .badge-mine { font-size:9px; padding:1px 5px; border-radius:6px; background:var(--accent-bg);
   color:var(--accent); border:1px solid var(--accent); }
 .badge-pushed { font-size:10px; color:var(--text-dim); }
-.badge-warn { font-size:9px; padding:1px 5px; border-radius:6px; background:rgba(210,153,34,.15);
-  color:var(--yellow); border:1px solid rgba(210,153,34,.3); }
+.badge-warn { font-size:9px; padding:1px 5px; border-radius:6px; background:color-mix(in srgb, var(--yellow) 15%, transparent);
+  color:var(--yellow); border:1px solid color-mix(in srgb, var(--yellow) 30%, transparent); }
 
 /* ── 排餐栏 ── */
 .plan-col { position:sticky; top:70px; max-height:calc(100vh - 90px); overflow-y:auto; }

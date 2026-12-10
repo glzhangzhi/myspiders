@@ -3,24 +3,8 @@
  * 视觉参考 Crisp Pulse（Obsidian 插件）：彩色光斑底 / 纸底 + 半透明双层卡片 + 等宽数字。
  * 玻璃相关变量（--glass*、--page-backdrop）在 theme.css，只有新前端用。 */
 
-/* 等宽数字：只覆盖数字和数字旁边的几个符号（unicode-range），放在正文字体栈最前。
- * 这样全站「13.8 分」「3 / 8」「12:05」里的数字自动变等宽，汉字和英文单词照旧走系统字体，
- * 不必给每个数字套 class。只有拉丁子集（40 KB），首次出现数字时才下载。 */
-@font-face {
-  font-family: "Crisp Num";
-  src: url("./fonts/jetbrains-mono-latin.woff2") format("woff2");
-  font-weight: 100 800; font-display: swap;
-  unicode-range: U+0025, U+002B-002F, U+0030-003A, U+00B7;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("./fonts/jetbrains-mono-latin.woff2") format("woff2");
-  font-weight: 100 800; font-display: swap;
-  unicode-range: U+0000-00FF, U+2000-206F, U+2190-21FF;
-}
 :root {
-  --font-ui: "Crisp Num", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", monospace;
+  /* --font-ui / --font-mono 和字体文件在 theme.css（旧页面也要用） */
   --r-card: 18px;   /* 外层卡片 */
   --r-well: 13px;   /* 内槽 */
   --r-ctl: 9px;     /* 按钮、输入框、分段控件 */

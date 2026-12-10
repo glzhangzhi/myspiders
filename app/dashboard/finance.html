@@ -24,12 +24,12 @@ header h1 { font-size:19px; font-weight:600; }
 .btn:hover { color:var(--text); border-color:var(--text-dim); }
 .btn:disabled { opacity:.3; cursor:not-allowed; }
 .btn-sm { padding:3px 9px; font-size:11px; }
-.btn-primary { background:var(--blue); color:#fff; border-color:var(--blue); }
-.btn-primary:hover { opacity:.9; color:#fff; }
-.btn-success { background:var(--green); color:#fff; border-color:var(--green); }
-.btn-success:hover { opacity:.9; color:#fff; }
+.btn-primary { background:var(--blue); color:var(--bg); border-color:var(--blue); }
+.btn-primary:hover { opacity:.9; color:var(--bg); }
+.btn-success { background:var(--green); color:var(--bg); border-color:var(--green); }
+.btn-success:hover { opacity:.9; color:var(--bg); }
 .btn-danger { color:var(--red); border-color:var(--red); }
-.btn-danger:hover { background:var(--red); color:#fff; }
+.btn-danger:hover { background:var(--red); color:var(--bg); }
 .btn-ghost { border-color:transparent; }
 
 input[type=text], input[type=number], input[type=date], textarea, select {
@@ -61,16 +61,16 @@ select { cursor:pointer; }
   border:1px solid var(--border); background:var(--bg); color:var(--text-dim); transition:all .12s;
   display:flex; align-items:center; gap:6px; }
 .mchip:hover { border-color:var(--text-dim); color:var(--text); }
-.mchip.active { background:var(--blue); border-color:var(--blue); color:#fff; }
+.mchip.active { background:var(--blue); border-color:var(--blue); color:var(--bg); }
 .mchip .mb { font-size:10px; opacity:.8; }
 .mchip .done { color:var(--green); font-size:10px; }
-.mchip.active .done { color:#d7ffe3; }
+.mchip.active .done { color:var(--bg); }
 
 .chips { display:flex; flex-wrap:wrap; gap:5px; }
 .chip { padding:3px 9px; border-radius:12px; font-size:11px; cursor:pointer; user-select:none;
   border:1px solid var(--border); background:var(--bg); color:var(--text-dim); transition:all .12s; }
 .chip:hover { border-color:var(--text-dim); color:var(--text); }
-.chip.active { background:var(--blue); border-color:var(--blue); color:#fff; }
+.chip.active { background:var(--blue); border-color:var(--blue); color:var(--bg); }
 .chip .cnt { opacity:.6; margin-left:3px; font-size:10px; }
 
 /* ── 进度条 ── */
@@ -82,7 +82,7 @@ select { cursor:pointer; }
 .tx { background:var(--surface); border:1px solid var(--border); border-radius:9px;
   transition:border-color .12s; }
 .tx.sel { border-color:var(--blue); box-shadow:0 0 0 1px var(--blue); }
-.tx.reviewed { background:var(--surface); border-color:rgba(63,185,80,.35); }
+.tx.reviewed { background:var(--surface); border-color:color-mix(in srgb, var(--green) 35%, transparent); }
 .tx.excluded { opacity:.45; }
 .tx-head { display:grid; grid-template-columns:78px 1fr 170px 96px 30px; gap:10px;
   align-items:center; padding:8px 12px; cursor:pointer; }
@@ -104,10 +104,10 @@ select { cursor:pointer; }
 .cbadge.l2 { background:var(--bg); color:var(--text-dim); border-color:var(--border); }
 .kbadge { font-size:9px; padding:1px 5px; border-radius:4px; white-space:nowrap; }
 .kbadge.transfer { background:rgba(122,130,142,.22); color:var(--text-dim); }
-.kbadge.income   { background:rgba(63,185,80,.18); color:var(--green); }
-.kbadge.refund   { background:rgba(188,140,255,.18); color:var(--purple); }
-.kbadge.fixed    { background:rgba(88,166,255,.15); color:var(--blue); }
-.tagpill { font-size:10px; padding:1px 7px; border-radius:9px; background:rgba(188,140,255,.15);
+.kbadge.income   { background:color-mix(in srgb, var(--green) 18%, transparent); color:var(--green); }
+.kbadge.refund   { background:color-mix(in srgb, var(--purple) 18%, transparent); color:var(--purple); }
+.kbadge.fixed    { background:color-mix(in srgb, var(--blue) 15%, transparent); color:var(--blue); }
+.tagpill { font-size:10px; padding:1px 7px; border-radius:9px; background:color-mix(in srgb, var(--purple) 15%, transparent);
   color:var(--purple); white-space:nowrap; }
 
 /* 展开后的编辑区 */
@@ -124,7 +124,7 @@ select { cursor:pointer; }
 .memo-box b { color:var(--text); font-weight:500; }
 .tagedit { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
 .tagedit .tagpill { cursor:pointer; }
-.tagedit .tagpill:hover { background:rgba(248,81,73,.18); color:var(--red); }
+.tagedit .tagpill:hover { background:color-mix(in srgb, var(--red) 18%, transparent); color:var(--red); }
 
 .bulkbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:8px 12px;
   background:var(--blue-bg); border:1px solid var(--blue); border-radius:9px; margin-bottom:10px; }
@@ -1231,7 +1231,7 @@ function renderHeat(months, exp, ref) {
       const v = by[key] || 0;
       monthSum += v;
       const a = v > 0 ? (0.14 + v/max*0.72) : 0;
-      cells += `<div class="cell" style="background:rgba(88,166,255,${a});${v>0?'color:var(--text)':''}"
+      cells += `<div class="cell" style="background:color-mix(in srgb, var(--blue) ${(a*100).toFixed(0)}%, transparent);${v>0?'color:var(--text)':''}"
         data-tip="${key}　${v?eur(v):'无支出'}">${d}</div>`;
     }
     return `<div class="heat-month">
