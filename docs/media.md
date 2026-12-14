@@ -58,12 +58,28 @@ OpenAPI 在其仓库 `docs/public/openapi/`），解密也由它做；Windows / 
    - 生成**名称受限 CA**（同下文 Linux 那张，只能签 qq.com），`certutil -user -addstore Root` 装进**当前用户**
      根存储（Windows 弹一次「安全警告」，点「是」）；`config.yaml` 里 `cert.*` 指向它、`skipInstallRootCert: true`，
      `download.dir` = 下载目录；
-   - 启动文件夹放一个 `.vbs`：登录后**无窗口**启动下载器，并立即启动一次。
+   - **只代理微信**：`proxy.system: false`（ltaoo 不再设全局系统代理），改设当前用户的「使用设置脚本」=
+     `http://127.0.0.1:2024/wx.pac`，PAC 只把 `channels.weixin.qq.com`、`res.wx.qq.com` 交给 `127.0.0.1:2023`，
+     其余 `DIRECT`（见下）；
+   - 启动文件夹放一个 `.vbs`：登录后**无窗口**启动 PAC 服务（`pac\pac-server.ps1`）和下载器，并立即启动一次。
 3. 电脑微信里打开一次视频号（已开着就关掉重开），面板顶栏「视频号页面已连接」变绿即可。
 4. `.env`：`MEDIA_AGENT_HOST=<WSL 的 ssh 别名>`、`MEDIA_AGENT_PATH=<WSL 里的绝对路径>`、`MEDIA_WX_ROOT=<Windows 路径>`，重启 myspider。
 
-Windows 版 ltaoo 会**设系统代理**（全局 `127.0.0.1:2023`，退出时自己关掉），但它只对匹配的视频号域名做 MITM，
-其余流量原样隧道转发；被强杀时代理可能残留，开不了网页就在「Internet 选项 → 局域网设置」里关掉代理。
+### Windows 上也只代理微信（PAC）
+
+以前 Windows 版 ltaoo 自己设**全局系统代理** `127.0.0.1:2023`：MITM 只拦视频号域名，但整台机器的浏览器、
+Spotify 等全部流量都要先穿过它，它一卡全机网页都慢（2026-12-13 机主 Chrome 打开面板很慢时，系统代理就是它）。
+现在和 Linux 一样走 PAC：
+
+- PAC 是 `"PROXY 127.0.0.1:2023; DIRECT"`：下载器没在跑时自动直连；PAC 服务没在跑时系统取不到脚本，也是直连。
+  被强杀不会再残留「开不了网页」。
+- 电脑微信（`WeChatAppEx`）认系统 PAC：设好后关掉重开视频号即「已连接」，`follow/list` 正常（2026-12-13 实测）。
+- **PAC 不能让 ltaoo 的 `/api/file?path=…` 提供**：WinHTTP（Chrome / 微信都靠它解析 PAC）只认路径以 `.pac` / `.js`
+  结尾的脚本 URL，否则一律 `12166 ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT`，内容和响应头一字不差也没用。
+  所以另起一个 PowerShell 小服务在 `127.0.0.1:2024/wx.pac`。
+- 验证某个网址走不走代理：WinHTTP 的 `WinHttpGetProxyForUrl`（`System.Net.WebRequest.GetSystemWebProxy()` 判 PAC 不准）。
+- 撤销：删启动文件夹的 vbs；`reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v AutoConfigURL /f`；
+  结束跑 `pac-server.ps1` 的 powershell；config 改回 `system: true`（若想回到全局代理）。
 
 旧版 ltaoo 默认装的 **SunnyNet** 根证书私钥是公开的（谁都能用它冒充任何网站），换成受限 CA 后应从
 当前用户与本机根存储里删掉（`certutil -delstore Root D70CD039051F77C30673B8209FC15EFA650ED52C`，本机那份要管理员）。
@@ -211,7 +227,7 @@ pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还
 |---|---|
 | 顶栏「离线」 | 执行端关机 / 睡眠，或 ssh 不通 |
 | 「下载器未运行」 | Windows：任务管理器里有没有 `wx_video_download.exe`，没有就双击启动文件夹里那个 `.vbs`（或重跑 setup 脚本）。Linux：`systemctl --user status wx-channels-dl` |
-| 「视频号页面未连接」 | 电脑微信里打开视频号（开着就关掉重开）。Linux 还不行：`gsettings get org.gnome.system.proxy mode` 应为 `'auto'`，且微信是在设 PAC **之后**启动的 |
+| 「视频号页面未连接」 | 电脑微信里打开视频号（开着就关掉重开）。Windows 还不行：`curl http://127.0.0.1:2024/wx.pac` 应回 PAC（不回就双击启动文件夹的 `.vbs`），「Internet 选项 → 局域网设置 → 使用设置脚本」应指向它。Linux 还不行：`gsettings get org.gnome.system.proxy mode` 应为 `'auto'`，且微信是在设 PAC **之后**启动的 |
 | 视频号页面证书报错 | 用户 NSS 库里没有那张 CA：`certutil -L -d sql:$HOME/.pki/nssdb` |
 | 拉关注报 `WXU.API4.finderGetFollowList is not a function` | 微信更新后 ltaoo 注入脚本失配。去 [ltaoo releases](https://github.com/ltaoo/wx_channels_download/releases) 换新版，改 `setup_media_agent.sh` 的 `VER`/`SHA`，删掉旧二进制重跑脚本 |
 | 预览失败 | 执行端缺 ffmpeg；或作品已被删除 |
@@ -225,6 +241,7 @@ pidfile（`run-read.pid` / `run-dl.pid`，防服务器重启后旧 ssh 会话还
 
 - 2026-12：执行端换回 Windows（WSL 里跑 agent + Windows 版 ltaoo，下载目录写 Windows 路径）；
   Linux 执行端停用但仍支持。Windows 上的证书从 SunnyNet 换成名称受限 CA。
+- 2026-12-13：Windows 执行端不再设全局系统代理，改为 PAC 只代理视频号两个域名（`127.0.0.1:2024/wx.pac`）。
 
 ## 真机校准
 
