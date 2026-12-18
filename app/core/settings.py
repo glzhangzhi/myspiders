@@ -34,6 +34,11 @@ class CoreSettings(BaseSettings):
     # 以 `Authorization: Bearer` 发送。公共 ntfy.sh 留空。
     ntfy_token: str = ""
     admin_token: str = ""
+    # 手机 App 用的令牌：只对挂了 require_app_token 的路由有效（待办、经期）。留空 = 不开放给 App。
+    app_token: str = ""
+    # 访客令牌（常驻在设备上的那个）：权限同管理员令牌，只是「隐私模式」里勾掉的模块对它整个不存在（404）。
+    # 留空 = 不启用隐私模式，行为与以前完全一样。见 app/core/privacy.py。
+    guest_token: str = ""
     # false = 开发实例：不启动调度器、Discord 长连接与启动钩子（只提供 API 与页面），
     # 避免和生产抢 Telegram 会话、重复推 ntfy、重复写外部世界。
     background_tasks_enabled: bool = True

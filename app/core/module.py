@@ -75,5 +75,8 @@ class Module:
     backup_dirs: dict[str, Path] = field(default_factory=dict)
     # 健康页：返回 {名字: {"bytes":…, "count":…}} 之类可 JSON 化的 dict
     health_probe: Optional[Callable[[], dict]] = None
+    # 隐私模式下也放行的路径前缀：给不带管理员令牌的机器调用方（下载器、通知回调、只读令牌）。
+    # 这些路径自己有鉴权；放行只是不在隐私网关那层 404（见 app/core/privacy.py）。
+    privacy_exempt: Sequence[str] = ()
     # FastAPI 异常处理器 {异常类: handler}
     exception_handlers: dict[type, Callable] = field(default_factory=dict)

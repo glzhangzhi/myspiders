@@ -1,14 +1,161 @@
-import { signal } from '@preact/signals';
+import { computed, signal } from '@preact/signals';
 
-// 与旧页面共用同一个 localStorage 键：iframe 里的旧页面同源，读得到这里存的 token。
+/* 两把令牌（见 app/core/privacy.py 的「隐私模式」）：
+ *  - 设备令牌：localStorage，常驻。开了隐私模式时它是访客令牌（看不到隐藏的模块）；没开时就是管理员令牌。
+ *  - 解锁令牌：sessionStorage，只活在这个标签页里（关掉即失效），30 分钟没操作自动上锁。
+ * 请求带「解锁令牌 || 设备令牌」。旧页面在同源 iframe 里，读得到这两个键（common.js 的 getToken）。
+ * 为什么常驻的是访客令牌：忘了上锁的后果应该是「看不到」，而不是「全露着」。 */
 export const TOKEN_KEY = 'myspiders-token';
-export const token = signal<string>(localStorage.getItem(TOKEN_KEY) ?? '');
-/** 有接口回 401 时置真，外壳据此弹出 token 对话框。 */
+export const FULL_KEY = 'myspiders-token-full';
+const ACTIVE_KEY = 'myspiders-active-at';
+export const IDLE_MS = 30 * 60_000;
+const RENEW_MS = 4 * 60_000; // 解锁 cookie 10 分钟过期，4 分钟续一次
+
+function ss(): Storage | null { try { return sessionStorage; } catch { return null; } }
+
+export const deviceToken = signal<string>(localStorage.getItem(TOKEN_KEY) ?? '');
+export const fullToken = signal<string>(ss()?.getItem(FULL_KEY) ?? '');
+/** 请求实际带的令牌。 */
+export const token = computed(() => fullToken.value || deviceToken.value);
+/** 处于临时解锁状态（隐私模式开着、这个标签页输过管理员令牌）。 */
+export const unlocked = computed(() => !!fullToken.value);
+/** 解锁 cookie 已就位：<img>/<audio>/iframe/EventSource 带不了请求头，靠它。 */
+export const cookieReady = signal(false);
+/** 解锁状态已恢复（cookie 续上了）：外壳等它再渲染页面，免得 iframe / 图片抢在 cookie 之前加载。
+ *  没解锁时一开始就是 true，不耽误首屏。 */
+export const tokenReady = signal(!fullToken.peek());
+/** 有接口回 401 时置真，外壳据此弹出令牌对话框。 */
 export const tokenPrompt = signal(false);
 
+/** 存设备令牌（常驻）。 */
 export function setToken(v: string): void {
   const t = v.trim();
-  token.value = t;
+  deviceToken.value = t;
   if (t) localStorage.setItem(TOKEN_KEY, t);
   else localStorage.removeItem(TOKEN_KEY);
+}
+
+// ── 解锁 / 上锁 ──
+
+let renewTimer = 0;
+let idleTimer = 0;
+let lastActive = Number(ss()?.getItem(ACTIVE_KEY) || 0) || Date.now();
+
+async function renewCookie(): Promise<void> {
+  const t = fullToken.peek();
+  if (!t) return;
+  try {
+    const r = await fetch('/api/privacy/unlock', { method: 'POST', headers: { 'x-token': t } });
+    if (r.status === 401) { void lockAndReload(); return; } // 管理员令牌换过了
+    if (r.ok) cookieReady.value = true;
+  } catch { /* 断网：下次再续 */ }
+}
+
+function touch() {
+  lastActive = Date.now();
+}
+
+/** 「虽然没碰屏幕，但人在」：比如正在放音频。外壳把探针塞进来（token 不认识播放器）。 */
+export const activityProbes: (() => boolean)[] = [];
+
+function checkIdle() {
+  if (!fullToken.peek()) return;
+  if (activityProbes.some((f) => f())) touch();
+  if (Date.now() - lastActive > IDLE_MS) { void lockAndReload(); return; }
+  ss()?.setItem(ACTIVE_KEY, String(lastActive));
+}
+
+const ACTIVITY = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'] as const;
+
+/** 把一个窗口里的操作算作「有人在用」。旧页面在 iframe 里，事件冒不到外壳，要单独挂。 */
+export function watchActivity(win: Window | null | undefined): void {
+  if (!win) return;
+  try { for (const ev of ACTIVITY) win.addEventListener(ev, touch, { passive: true, capture: true }); } catch { /* 跨源 */ }
+}
+
+function startTimers() {
+  clearInterval(renewTimer); clearInterval(idleTimer);
+  renewTimer = window.setInterval(() => { if (!document.hidden) void renewCookie(); }, RENEW_MS);
+  idleTimer = window.setInterval(checkIdle, 20_000);
+}
+
+/** Alt+L：立刻上锁（只在解锁状态下有反应）。用 code 不用 key：Mac 上 Alt+L 打出来的是 ¬。 */
+export function lockHotkey(e: KeyboardEvent): void {
+  if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL' && fullToken.peek()) { e.preventDefault(); void lockAndReload(); }
+}
+
+export async function unlock(full: string): Promise<void> {
+  fullToken.value = full;
+  ss()?.setItem(FULL_KEY, full);
+  touch(); ss()?.setItem(ACTIVE_KEY, String(lastActive));
+  startTimers();
+  await renewCookie();
+}
+
+/** 上锁：丢掉这个标签页里的管理员令牌，删解锁 cookie。 */
+export async function lock(): Promise<void> {
+  clearInterval(renewTimer); clearInterval(idleTimer);
+  fullToken.value = '';
+  cookieReady.value = false;
+  ss()?.removeItem(FULL_KEY);
+  ss()?.removeItem(ACTIVE_KEY);
+  try { await fetch('/api/privacy/lock', { method: 'POST', keepalive: true, signal: AbortSignal.timeout(3000) }); }
+  catch { /* 删不掉：cookie 自己 10 分钟过期 */ }
+}
+
+/** 上锁并重载页面：导航、查询缓存、SSE、播放器、iframe 里的旧页面，一次全清干净。 */
+export async function lockAndReload(): Promise<void> {
+  await lock();
+  location.replace('/dashboard');
+}
+
+export interface WhoAmI { valid: boolean; full: boolean; privacy: boolean }
+
+export async function whoami(t: string): Promise<WhoAmI> {
+  const r = await fetch('/api/privacy/whoami', { headers: { 'x-token': t } });
+  if (!r.ok) return { valid: false, full: false, privacy: false };
+  return r.json() as Promise<WhoAmI>;
+}
+
+async function fetchGuestToken(full: string): Promise<string | null> {
+  const r = await fetch('/api/privacy/guest-token', { headers: { 'x-token': full } });
+  return r.ok ? ((await r.json()) as { token: string }).token : null;
+}
+
+/** 令牌对话框里输进来的令牌：按种类存到该放的地方。返回结果给对话框提示用。 */
+export async function acceptToken(v: string): Promise<'unlocked' | 'saved' | 'invalid'> {
+  const t = v.trim();
+  const w = await whoami(t);
+  if (!w.valid) return 'invalid';
+  if (w.full && w.privacy) {
+    // 设备上常驻的一律换成访客令牌（新设备、刚清过、或存的是管理员令牌）：下次打开就是访客模式
+    const g = await fetchGuestToken(t);
+    if (g) setToken(g);
+    await unlock(t);
+    return 'unlocked';
+  }
+  setToken(t);
+  return 'saved';
+}
+
+/** 启动时：恢复解锁状态（续 cookie）；然后在后台检查老设备——localStorage 里存的是管理员令牌时，
+ *  挪进 sessionStorage、换成访客令牌，重载一次让 iframe 等带上 cookie。 */
+export async function initToken(): Promise<void> {
+  window.addEventListener('visibilitychange', checkIdle);
+  watchActivity(window);
+  try {
+    if (fullToken.peek()) {
+      if (Date.now() - lastActive > IDLE_MS) await lock();
+      else { startTimers(); await renewCookie(); }
+    }
+  } finally { tokenReady.value = true; }
+  const dev = deviceToken.peek();
+  if (!dev || fullToken.peek()) return;
+  try {
+    const w = await whoami(dev);
+    if (w.full && w.privacy) {
+      const g = await fetchGuestToken(dev);
+      if (g) { setToken(g); await unlock(dev); location.reload(); }
+    }
+  } catch { /* 离线：下次再迁 */ }
 }

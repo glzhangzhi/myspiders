@@ -57,7 +57,7 @@ describe('旧书签', () => {
 });
 
 describe('api', () => {
-  beforeEach(() => { localStorage.clear(); vi.resetModules(); });
+  beforeEach(() => { localStorage.clear(); sessionStorage.clear(); vi.resetModules(); });
   it('带 x-token，401 时弹出令牌框', async () => {
     const { setToken, tokenPrompt } = await import('../token');
     const { api, ApiError } = await import('../api');
@@ -67,6 +67,31 @@ describe('api', () => {
     await expect(api('/api/x')).rejects.toBeInstanceOf(ApiError);
     expect(fetchMock.mock.calls[0][1].headers['x-token']).toBe('t1');
     expect(tokenPrompt.value).toBe(true);
+  });
+  it('本标签页解锁的管理员令牌优先于设备令牌；上锁后回到设备令牌', async () => {
+    sessionStorage.setItem('myspiders-token-full', 'FULL');
+    localStorage.setItem('myspiders-token', 'GUEST');
+    const { token, unlocked, lock } = await import('../token');
+    expect(token.value).toBe('FULL');
+    expect(unlocked.value).toBe(true);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })));
+    await lock();
+    expect(token.value).toBe('GUEST');
+    expect(sessionStorage.getItem('myspiders-token-full')).toBeNull();
+  });
+  it('输入管理员令牌（隐私模式开着）：设备上存访客令牌，管理员令牌只进 sessionStorage', async () => {
+    const { acceptToken, token } = await import('../token');
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const t = (init?.headers as Record<string, string> | undefined)?.['x-token'];
+      if (url === '/api/privacy/whoami') return new Response(JSON.stringify({ valid: true, full: t === 'FULL', privacy: t === 'FULL' }));
+      if (url === '/api/privacy/guest-token') return new Response(JSON.stringify({ token: 'GUEST' }));
+      return new Response('{}');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await acceptToken(' FULL ')).toBe('unlocked');
+    expect(localStorage.getItem('myspiders-token')).toBe('GUEST');
+    expect(sessionStorage.getItem('myspiders-token-full')).toBe('FULL');
+    expect(token.value).toBe('FULL');
   });
   it('POST 对象自动 JSON 序列化', async () => {
     const { api } = await import('../api');

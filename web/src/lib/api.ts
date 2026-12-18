@@ -10,6 +10,8 @@ export interface RequestOpts {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
+  /** 401 时不弹令牌框（探测「我有没有这个权限」用）。 */
+  quiet?: boolean;
 }
 
 /** 所有请求都带 x-token（读接口不需要也无妨）；401 时提示输入 token。 */
@@ -29,7 +31,7 @@ export async function api<T = unknown>(path: string, opts: RequestOpts = {}): Pr
   let data: unknown = text;
   try { data = text ? JSON.parse(text) : null; } catch { /* 非 JSON 原样返回 */ }
   if (!res.ok) {
-    if (res.status === 401) tokenPrompt.value = true;
+    if (res.status === 401 && !opts.quiet) tokenPrompt.value = true;
     const detail = (data && typeof data === 'object' && 'detail' in data) ? String((data as { detail: unknown }).detail) : res.statusText;
     throw new ApiError(res.status, detail || `HTTP ${res.status}`, data);
   }

@@ -5,7 +5,7 @@ import { Overlay } from '../ui';
 import { navItems } from './nav';
 import { spiders, toggleSpider, triggerSpider } from './spiders';
 import { cycleTheme } from '../lib/theme';
-import { tokenPrompt } from '../lib/token';
+import { lockAndReload, tokenPrompt, unlocked } from '../lib/token';
 
 interface Cmd { id: string; icon: string; label: string; hint?: string; run: () => void }
 
@@ -28,12 +28,14 @@ export function Palette(p: { onClose: () => void; onSpiders: () => void; onTools
     { id: 'spiders', icon: '⏱️', label: '爬虫管理', hint: '面板', run: p.onSpiders },
     { id: 'tools', icon: '🧰', label: '工具箱', hint: '面板', run: p.onTools },
     { id: 'theme', icon: '🎨', label: '切换主题', run: cycleTheme },
-    { id: 'token', icon: '🔑', label: '设置管理令牌', run: () => (tokenPrompt.value = true) },
+    unlocked.value
+      ? { id: 'lock', icon: '🔑', label: '上锁', hint: 'Alt L', run: () => void lockAndReload() }
+      : { id: 'token', icon: '🔑', label: '令牌 / 解锁', run: () => (tokenPrompt.value = true) },
     ...spiders.value.flatMap((s) => [
       { id: `run:${s.spider_id}`, icon: '▶', label: `立即运行：${s.name}`, hint: s.spider_id, run: () => triggerSpider(s.spider_id) },
       { id: `tog:${s.spider_id}`, icon: s.enabled ? '⏸' : '⏵', label: `${s.enabled ? '停用' : '启用'}：${s.name}`, hint: s.spider_id, run: () => toggleSpider(s.spider_id, !s.enabled) },
     ]),
-  ], [navItems.value, spiders.value]);
+  ], [navItems.value, spiders.value, unlocked.value]);
   const list = cmds.filter((c) => fuzzy(q, `${c.label} ${c.hint ?? ''}`)).slice(0, 40);
   const run = (c?: Cmd) => { if (!c) return; p.onClose(); c.run(); };
   return (

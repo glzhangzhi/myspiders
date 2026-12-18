@@ -14,18 +14,18 @@ router = APIRouter(prefix="/api/claude-usage", tags=["Claude 用量"])
 
 def _verify_token(request: Request):
     """验证请求 token，支持 Bearer 和 x-token 两种方式。"""
+    from app.core.security import is_full_token, is_guest_token
     from app.core.settings import settings
 
     if not settings.admin_token:
         return
+    ok = lambda t: is_full_token(t) or is_guest_token(t)  # noqa: E731
     # 优先检查 Authorization: Bearer <token>
     auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        if auth.removeprefix("Bearer ").strip() == settings.admin_token:
-            return
+    if auth.startswith("Bearer ") and ok(auth.removeprefix("Bearer ").strip()):
+        return
     # 兼容 x-token header
-    x_token = request.headers.get("x-token", "")
-    if x_token == settings.admin_token:
+    if ok(request.headers.get("x-token", "")):
         return
     raise HTTPException(status_code=403, detail="Invalid token")
 

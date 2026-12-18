@@ -5,8 +5,11 @@ export interface Series { label: string; color: string; values: (number | null)[
 
 function cssVar(name: string) { return getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim(); }
 
-/** 时间序列折线图（uPlot 按需加载，首屏不带它）。xs 为 epoch 秒。 */
-export function LineChart(p: { xs: number[]; series: Series[]; height?: number; yFmt?: (v: number) => string }) {
+/**
+ * 时间序列折线图（uPlot 按需加载，首屏不带它）。xs 为 epoch 秒。
+ * spanGaps：各条序列在不同时刻取样（对齐后中间是 null）时把点连起来，并画出数据点；默认 null 处断开。
+ */
+export function LineChart(p: { xs: number[]; series: Series[]; height?: number; yFmt?: (v: number) => string; spanGaps?: boolean }) {
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let plot: uPlot | undefined; let ro: ResizeObserver | undefined; let dead = false;
@@ -21,13 +24,13 @@ export function LineChart(p: { xs: number[]; series: Series[]; height?: number; 
         cursor: { drag: { x: true, y: false } },
         scales: { x: { time: true } },
         axes: [axis, { ...axis, values: p.yFmt ? (_u: uPlot, vs: number[]) => vs.map((v) => p.yFmt!(v)) : undefined }],
-        series: [{}, ...p.series.map((s) => ({ label: s.label, stroke: cssVar(s.color) || s.color, width: 1.6, points: { show: false } }))],
+        series: [{}, ...p.series.map((s) => ({ label: s.label, stroke: cssVar(s.color) || s.color, width: 1.6, spanGaps: !!p.spanGaps, points: { show: !!p.spanGaps } }))],
       }, [p.xs, ...p.series.map((s) => s.values)] as uPlot.AlignedData, el.current);
       ro = new ResizeObserver(() => { if (el.current && plot) plot.setSize({ width: el.current.clientWidth, height: p.height ?? 220 }); });
       ro.observe(el.current);
     })();
     return () => { dead = true; ro?.disconnect(); plot?.destroy(); };
-  }, [p.xs, p.series, p.height]);
+  }, [p.xs, p.series, p.height, p.spanGaps]);
   return <div ref={el} style={{ width: '100%', minHeight: `${p.height ?? 220}px` }} />;
 }
 

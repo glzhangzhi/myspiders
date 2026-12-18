@@ -19,9 +19,12 @@ function R(id, text, cls = 'ok') {
   el.className = 'result-box visible ' + cls;
 }
 
-// 读取本域保存的 admin token（localStorage 按 origin 隔离）。
+// 读取令牌：本标签页临时解锁的管理员令牌（sessionStorage，隐私模式）优先，其次是设备上常驻的令牌。
+// 同源 iframe 与外壳共用同一个 sessionStorage，所以外壳解锁后这里读得到。见 web/src/lib/token.ts。
 function getToken() {
-  return localStorage.getItem('myspiders-token') || '';
+  let full = '';
+  try { full = sessionStorage.getItem('myspiders-token-full') || ''; } catch (e) {}
+  return full || localStorage.getItem('myspiders-token') || '';
 }
 
 // ── 界面选择状态的本地记忆（标签、时间跨度、筛选、排序…）──

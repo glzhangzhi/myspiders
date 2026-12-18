@@ -302,7 +302,7 @@ html.embedded header { justify-content: flex-end; }
 // ═══════════════════════════════════════════
 // STATE
 // ═══════════════════════════════════════════
-const TOKEN = () => localStorage.getItem('myspiders-token') || '';
+const TOKEN = () => getToken();
 const sel = { method: new Set(), flavor: new Set(), ingredient: new Set(), custom: new Set(), category: '' };
 let VOCAB = { method: [], flavor: [], ingredient: [] };
 let FACETS = {};

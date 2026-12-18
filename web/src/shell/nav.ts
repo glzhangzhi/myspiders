@@ -1,7 +1,7 @@
 import { computed, signal } from '@preact/signals';
 import { api } from '../lib/api';
 
-export interface NavItem { id: string; title: string; icon: string; group: string; order: number; legacy_url: string | null }
+export interface NavItem { id: string; title: string; icon: string; group: string; order: number; legacy_url: string | null; module?: string }
 interface ModulesResp { modules: { id: string; title?: string; error?: string; nav: NavItem[] }[] }
 
 export const GROUPS: { id: string; title: string; fold?: boolean }[] = [
@@ -15,6 +15,13 @@ export const GROUPS: { id: string; title: string; fold?: boolean }[] = [
 export const navItems = signal<NavItem[]>([]);
 export const moduleErrors = signal<{ id: string; error: string }[]>([]);
 export const navLoaded = signal(false);
+/** 隐私模式里藏起来的模块 id（只有解锁时拿得到）：这些页面不记成「上次打开的页面」，免得上锁后留痕。 */
+export const privacyHidden = signal<Set<string>>(new Set());
+
+export async function loadPrivacyHidden() {
+  try { privacyHidden.value = new Set((await api<{ hidden: string[] }>('/api/privacy', { quiet: true })).hidden); }
+  catch { privacyHidden.value = new Set(); }
+}
 
 export const navById = computed(() => new Map(navItems.value.map((n) => [n.id, n])));
 
@@ -23,7 +30,7 @@ export const NATIVE = new Set(['health', 'nintendo', 'qimen', 'claude_usage', 'l
 
 export async function loadNav() {
   const r = await api<ModulesResp>('/api/modules');
-  const items = r.modules.flatMap((m) => m.nav).sort((a, b) => a.order - b.order);
+  const items = r.modules.flatMap((m) => m.nav.map((n) => ({ ...n, module: m.id }))).sort((a, b) => a.order - b.order);
   navItems.value = items;
   moduleErrors.value = r.modules.filter((m) => m.error).map((m) => ({ id: m.id, error: m.error! }));
   navLoaded.value = true;

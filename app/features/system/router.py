@@ -4,23 +4,35 @@ from __future__ import annotations
 
 import subprocess
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
-from app.core.security import require_admin_token
+from app.core.privacy import hidden_backup_names, hidden_for
+from app.core.security import require_admin_token, require_full_token
 from app.features.system.health import get_health
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 
 
 @router.get("/health", summary="磁盘/MongoDB/备份 统计")
-def system_health(_: str = Depends(require_admin_token)):
+def system_health(request: Request, _: str = Depends(require_admin_token)):
     # 同步函数 → FastAPI 在线程池执行,du/rclone 等阻塞调用不影响事件循环
-    return get_health()
+    h = get_health()
+    hidden = hidden_for(request)
+    if not hidden:
+        return h
+    # 隐私模式：隐藏模块的备份目录不出现；备份的明细与错误信息里也可能带模块名，访客一律不给
+    skip = hidden_backup_names(hidden)
+    backup = {k: v for k, v in (h.get("backup") or {}).items() if k not in ("mirrors", "files", "errors", "db")}
+    return {**h,
+            "disk": {k: v for k, v in h["disk"].items() if k not in skip},
+            "backup": backup}
 
 
 @router.get("/dsh-url", summary="当前 dsh-web 的带 token 登录链接")
-def dsh_url(_: str = Depends(require_admin_token)):
+def dsh_url(_: str = Depends(require_full_token)):
     """调 /usr/local/bin/dsh-url(从 dsh-web 本次启动的 journal 里取 token)。
+
+    只认完整的管理员令牌：dsh 等于这台机器的 shell，访客令牌拿到它就能绕过隐私模式。
 
     token 每次 dsh-web 重启都会换,所以每次现取、不缓存。
     """

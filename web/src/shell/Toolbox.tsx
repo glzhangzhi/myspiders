@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks';
 import { api } from '../lib/api';
 import { toast, toastError } from '../lib/toast';
-import { tokenPrompt, token } from '../lib/token';
+import { deviceToken, lockAndReload, tokenPrompt, unlocked } from '../lib/token';
+import { PrivacyCard } from './PrivacyCard';
 import { Card, Drawer } from '../ui';
 
 export function Toolbox(p: { onClose: () => void }) {
@@ -36,9 +37,13 @@ export function Toolbox(p: { onClose: () => void }) {
   return (
     <Drawer title="🧰 工具箱" onClose={p.onClose}>
       <Card title="🔑 管理令牌">
-        <div class="row"><span class="muted small">{token.value ? '已设置' : '未设置 —— 写操作会失败'}</span>
-          <button class="btn sm" style={{ marginLeft: 'auto' }} onClick={() => (tokenPrompt.value = true)}>{token.value ? '更换 / 退出' : '设置'}</button></div>
+        {unlocked.value
+          ? <div class="row"><span class="muted small">已解锁（本标签页，30 分钟没操作自动上锁）</span>
+              <button class="btn sm" style={{ marginLeft: 'auto' }} onClick={() => void lockAndReload()}>上锁</button></div>
+          : <div class="row"><span class="muted small">{deviceToken.value ? '已设置' : '未设置 —— 写操作会失败'}</span>
+              <button class="btn sm" style={{ marginLeft: 'auto' }} onClick={() => (tokenPrompt.value = true)}>{deviceToken.value ? '解锁 / 更换' : '设置'}</button></div>}
       </Card>
+      {unlocked.value && <PrivacyCard />}
       <Card title="📤 ntfy 推送">
         <form class="col" onSubmit={send}>
           <input class="input" placeholder="标题" value={title} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} />

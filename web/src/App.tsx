@@ -5,7 +5,7 @@ import { Embedded } from './pages/Embedded';
 import { NintendoPage } from './pages/Nintendo';
 import { QimenPage } from './pages/Qimen';
 import { SystemPage } from './pages/System';
-import { legacyHashRoute, loadNav, moduleErrors, navById, navLoaded } from './shell/nav';
+import { legacyHashRoute, loadNav, loadPrivacyHidden, moduleErrors, navById, navLoaded, privacyHidden } from './shell/nav';
 import { Palette } from './shell/Palette';
 import { clickPageChip, listenPageChips, pageChips } from './shell/pageChips';
 import { mobileOpen, Sidebar } from './shell/Sidebar';
@@ -13,6 +13,8 @@ import { loadSpiders, SpidersDrawer, useSpiderStream } from './shell/spiders';
 import { TokenDialog } from './shell/TokenDialog';
 import { Toolbox } from './shell/Toolbox';
 import { PlayerBar } from './player/PlayerBar';
+import { player } from './player/player';
+import { activityProbes, initToken, lockHotkey, tokenReady, unlocked } from './lib/token';
 import { loadPersisted, savePersisted } from './lib/persist';
 import { toastError, toasts } from './lib/toast';
 import { Empty, Skeleton } from './ui';
@@ -35,7 +37,8 @@ const NATIVE_PAGES: Record<string, () => preact.JSX.Element> = {
 };
 const DEFAULT = 'health';
 
-const known = (id: string) => !!NATIVE_PAGES[id] || !!navById.value.get(id)?.legacy_url;
+// 只认导航里有的页面：隐私模式下访客的导航里没有隐藏模块，直接敲 URL 也打不开它的原生页
+const known = (id: string) => { const it = navById.value.get(id); return !!it && (!!NATIVE_PAGES[id] || !!it.legacy_url); };
 
 function Page(p: { params?: { id?: string } }) {
   const id = p.params?.id || DEFAULT;
@@ -46,9 +49,15 @@ function Page(p: { params?: { id?: string } }) {
   // 只记 URL 里明写的 id：光秃秃的 /dashboard 也渲染默认页，而子组件 effect 先于外壳的跳转 effect 执行，
   // 这时记下默认页会把「上次的页面」冲掉，跳转永远不发生。
   const explicit = p.params?.id;
-  useEffect(() => { if (explicit && known(explicit)) savePersisted('lastPage', explicit); }, [explicit, navLoaded.value]);
-  if (Native) return <Native />;
+  // 隐藏模块的页面不记：上锁后 localStorage 里不该留着它的名字
+  useEffect(() => {
+    if (explicit && known(explicit) && !privacyHidden.value.has(item?.module ?? '')) savePersisted('lastPage', explicit);
+  }, [explicit, navLoaded.value, privacyHidden.value]);
+  // 解锁状态还没恢复（cookie 没续上）时先别渲染：iframe、图片会抢在 cookie 之前请求，被当成访客
+  if (!tokenReady.value) return <div class="page"><Skeleton lines={6} h={18} /></div>;
+  if (Native && id === DEFAULT) return <Native />;
   if (!navLoaded.value) return <div class="page"><Skeleton lines={6} h={18} /></div>;
+  if (Native && item) return <Native />;
   if (item?.legacy_url) return <Embedded src={item.legacy_url} title={item.title} />;
   return <div class="page"><Empty>没有这个页面：{id}</Empty></div>;
 }
@@ -76,7 +85,10 @@ function Shell() {
   const conn = useSpiderStream();
 
   useEffect(() => {
+    void initToken();
     loadNav().catch(toastError);
+    // 正在放音频也算「有人在用」，不自动上锁
+    activityProbes.push(() => player.peek().playing);
     const offChips = listenPageChips();
     loadSpiders().catch(() => {});
     // 旧面板的 hash 书签（/dashboard#mercor）
@@ -84,6 +96,7 @@ function Shell() {
     if (r) { history.replaceState(null, '', r); loc.route(r, true); }
     const k = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay((o) => (o === 'palette' ? null : 'palette')); }
+      lockHotkey(e);
     };
     window.addEventListener('keydown', k);
     return () => { window.removeEventListener('keydown', k); offChips(); };
@@ -94,8 +107,10 @@ function Shell() {
   useEffect(() => {
     if (!/^\/(dashboard\/?)?$/.test(loc.path) || location.hash) return;
     const last = loadPersisted('lastPage', '');
-    if (last && last !== DEFAULT && (NATIVE_PAGES[last] || (navLoaded.value && known(last)))) loc.route(`/dashboard/${last}`, true);
+    if (last && last !== DEFAULT && navLoaded.value && known(last)) loc.route(`/dashboard/${last}`, true);
   }, [navLoaded.value]);
+
+  useEffect(() => { if (unlocked.value) void loadPrivacyHidden(); }, [unlocked.value]);
 
   const close = () => setOverlay(null);
   return (

@@ -2,6 +2,7 @@ import { signal } from '@preact/signals';
 import { useLocation } from 'preact-iso';
 import { GROUPS, navItems } from './nav';
 import { cycleTheme, themeMode } from '../lib/theme';
+import { lockAndReload, unlocked } from '../lib/token';
 import { Icon, glyph } from '../ui/icons';
 
 const FOLD_KEY = 'myspiders-nav-folds';
@@ -47,6 +48,7 @@ export function Sidebar(p: { onSpiders: () => void; onTools: () => void; onPalet
           })}
         </nav>
         <div class="foot">
+          {unlocked.value && <button class="nav-item" onClick={() => void lockAndReload()} title="上锁：回到访客模式（30 分钟没操作也会自动上锁）"><span class="icon"><Icon name="lock" /></span><span class="label">上锁 <kbd>Alt L</kbd></span></button>}
           <button class="nav-item" onClick={p.onPalette} title="命令面板"><span class="icon"><Icon name="command" /></span><span class="label">命令面板 <kbd>Ctrl K</kbd></span></button>
           <button class="nav-item" onClick={p.onSpiders} title="爬虫管理"><span class="icon"><Icon name="timer" /></span><span class="label">爬虫管理</span></button>
           <button class="nav-item" onClick={p.onTools} title="工具箱"><span class="icon"><Icon name="wrench" /></span><span class="label">工具箱</span></button>

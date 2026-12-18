@@ -12,13 +12,14 @@ import inspect
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware import gzip as _gzip_mod
 from starlette.responses import RedirectResponse
 
 from app.core.logging import get_logger
 from app.core.pages import legacy_router
+from app.core.privacy import PrivacyGate, hidden_for, router as privacy_router
 from app.core.registry import loaded, modules
 from app.core.scheduler import spider_scheduler
 from app.core.spa import router as spa_router
@@ -85,6 +86,8 @@ app = FastAPI(title="MySpiders", lifespan=lifespan)
 _gzip_mod.DEFAULT_EXCLUDED_CONTENT_TYPES = tuple(dict.fromkeys(
     (*_gzip_mod.DEFAULT_EXCLUDED_CONTENT_TYPES, "audio/", "video/", "image/")))
 app.add_middleware(GZipMiddleware, minimum_size=1024)
+# 隐私模式网关（最外层）：访客令牌访问隐藏模块的路由一律 404。没配 guest_token 时直接透传。
+app.add_middleware(PrivacyGate, mods=modules())
 
 
 @app.get("/", include_in_schema=False)
@@ -99,13 +102,17 @@ def health_check():
 
 
 @app.get("/api/modules", tags=["system"], summary="已加载的功能模块与导航条目")
-def list_modules():
+def list_modules(request: Request):
     """导航的唯一事实来源：前端按这里的 nav 渲染侧边栏。
 
     导入失败的模块也列出来（带 error），否则少一个入口很难察觉。
+    隐私模式下访客看不到的模块整条不出现（连失败的也不列）。
     """
+    hidden = hidden_for(request)
     out = []
     for item in loaded():
+        if item.id in hidden:
+            continue
         m = item.module
         if m is None:
             out.append({"id": item.id, "error": item.error, "nav": []})
@@ -127,6 +134,7 @@ for _m in modules():
         app.include_router(_r)
     for _exc, _handler in _m.exception_handlers.items():
         app.add_exception_handler(_exc, _handler)
+app.include_router(privacy_router)
 app.include_router(legacy_router(p for _m in modules() for p in _m.legacy_pages))
 # 最后挂：/dashboard/{path} 是兜底路由，必须排在所有具体路由之后
 app.include_router(spa_router)
