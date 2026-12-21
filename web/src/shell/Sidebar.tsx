@@ -2,7 +2,8 @@ import { signal } from '@preact/signals';
 import { useLocation } from 'preact-iso';
 import { GROUPS, navItems } from './nav';
 import { cycleTheme, themeMode } from '../lib/theme';
-import { lockAndReload, unlocked } from '../lib/token';
+import { lockAndReload, makeTapCounter, tokenPrompt, unlocked, unlockWithDevice } from '../lib/token';
+import { toast } from '../lib/toast';
 import { Icon, glyph } from '../ui/icons';
 
 const FOLD_KEY = 'myspiders-nav-folds';
@@ -15,6 +16,19 @@ function isFolded(g: { id: string; fold?: boolean }) { return g.id in folds.valu
 function toggleFold(id: string, cur: boolean) { folds.value = { ...folds.value, [id]: !cur }; localStorage.setItem(FOLD_KEY, JSON.stringify(folds.value)); }
 export function toggleCollapsed() { collapsed.value = !collapsed.value; localStorage.setItem(COLLAPSE_KEY, collapsed.value ? 'collapsed' : 'open'); }
 
+const logoTap = makeTapCounter();
+
+/** 连点 Logo 10 下：用这台设备记住的钥匙临时解锁（已解锁时没反应）。 */
+async function onLogo() {
+  if (!logoTap() || unlocked.peek()) return;
+  try {
+    const r = await unlockWithDevice();
+    if (r === 'unlocked') { location.reload(); return; }
+    toast(r === 'revoked' ? '这台设备的钥匙已被吊销，请输一次管理员令牌' : '这台设备还没记住，请输一次管理员令牌');
+    tokenPrompt.value = true;
+  } catch { toast('解锁失败（网络？）', 'err'); }
+}
+
 const THEME_LABEL = { dark: '深色', light: '浅色', auto: '跟随系统' } as const;
 const THEME_ICON = { dark: 'moon', light: 'sun', auto: 'sun-moon' } as const;
 
@@ -26,7 +40,7 @@ export function Sidebar(p: { onSpiders: () => void; onTools: () => void; onPalet
     <>
       {mobileOpen.value && <div class="scrim show-mobile" onClick={() => (mobileOpen.value = false)} />}
       <aside class={`sidebar ${collapsed.value ? 'collapsed' : ''} ${mobileOpen.value ? 'open' : ''}`}>
-        <div class="brand"><span class="logo"><Icon name="bug" size={16} /></span><span class="name">MySpiders</span></div>
+        <div class="brand" onClick={() => void onLogo()}><span class="logo"><Icon name="bug" size={16} /></span><span class="name">MySpiders</span></div>
         <nav aria-label="功能导航">
           {GROUPS.map((g) => {
             const items = navItems.value.filter((n) => n.group === g.id);

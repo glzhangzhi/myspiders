@@ -33,6 +33,7 @@ export function TokenDialog() {
         <p class="muted small" style={{ marginTop: 0 }}>
           写操作与私密接口需要令牌（请求头 x-token）。开了隐私模式时，管理员令牌只在本标签页生效，
           关掉标签页或 30 分钟没操作就自动上锁（<kbd>Alt L</kbd> 立刻上锁）。
+          输过一次后这台设备会被记住，之后连点左上角 Logo 10 下就能解锁。
         </p>
         {/* autocomplete=off + 不给 name：别让浏览器把它记进表单历史 */}
         <input class="input" type="password" autoFocus autocomplete="off" data-lpignore="true" placeholder="令牌" value={v}

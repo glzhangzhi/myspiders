@@ -137,3 +137,68 @@ def test_role():
         assert privacy.role({"cookie": f"a=b; {privacy.COOKIE}={privacy.make_cookie()}"}) == "full"
     finally:
         settings.admin_token, settings.guest_token, settings.app_token = settings_backup
+
+
+# ── 设备钥匙（连点 Logo 解锁）──
+
+
+@pytest.fixture
+def devices(monkeypatch):
+    """把设备钥匙的存储换成内存列表。"""
+    from app.core import device_keys
+
+    store: list[dict] = []
+    monkeypatch.setattr(device_keys, "_load", lambda: list(store))
+    monkeypatch.setattr(device_keys, "_save", lambda d: store.__setitem__(slice(None), d))
+    monkeypatch.setattr(device_keys, "_cache", {"at": 0.0, "devices": None})
+    return store
+
+
+def test_device_key_unlocks_like_admin(client, devices):
+    r = client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={"label": "iPhone · Safari"})
+    assert r.status_code == 200
+    key = r.json()["key"]
+    assert key.startswith("dk_") and devices[0]["hash"] != key  # 库里只存哈希
+    assert "hash" not in r.json()["device"]
+    h = {"x-token": key}
+    assert client.get("/legacy/recipe", headers=h).status_code == 200
+    assert "recipe" in nav_ids(client, headers=h)
+    assert client.get("/api/privacy/whoami", headers=h).json() == {"valid": True, "full": True, "privacy": True}
+    assert client.post("/api/privacy/unlock", headers=h).status_code == 200
+    lst = client.get("/api/privacy/devices", headers=h).json()
+    assert lst["current"] == devices[0]["id"] and "hash" not in lst["devices"][0]
+
+
+def test_device_key_cannot_issue_more_keys(client, devices):
+    key = client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={}).json()["key"]
+    assert client.post("/api/privacy/devices", headers={"x-token": key}, json={}).status_code == 401
+    assert client.post("/api/privacy/devices", headers={"x-token": "GUEST"}, json={}).status_code == 401
+
+
+def test_revoked_device_key_is_guest(client, devices):
+    key = client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={}).json()["key"]
+    did = devices[0]["id"]
+    assert client.delete(f"/api/privacy/devices/{did}", headers={"x-token": "GUEST"}).status_code == 401
+    assert client.delete(f"/api/privacy/devices/{did}", headers={"x-token": "ADMIN"}).status_code == 200
+    assert client.get("/legacy/recipe", headers={"x-token": key}).status_code == 404
+    assert client.post("/api/privacy/unlock", headers={"x-token": key}).status_code == 401
+    assert client.delete(f"/api/privacy/devices/{did}", headers={"x-token": "ADMIN"}).status_code == 404
+
+
+def test_device_key_inert_when_privacy_off(client, devices, monkeypatch):
+    key = client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={}).json()["key"]
+    monkeypatch.setattr(settings, "guest_token", "")
+    assert client.get("/api/verify-token", headers={"x-token": key}).status_code == 401
+
+
+def test_bogus_device_keys_rejected(client, devices):
+    client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={})
+    for k in ("dk_", "dk_nope", devices[0]["hash"]):
+        assert client.get("/legacy/recipe", headers={"x-token": k}).status_code == 404, k
+
+
+def test_device_list_marks_current_via_header(client, devices):
+    key = client.post("/api/privacy/devices", headers={"x-token": "ADMIN"}, json={}).json()["key"]
+    r = client.get("/api/privacy/devices", headers={"x-token": "ADMIN", "x-device-key": key}).json()
+    assert r["current"] == devices[0]["id"]
+    assert client.get("/api/privacy/devices", headers={"x-token": "ADMIN"}).json()["current"] is None

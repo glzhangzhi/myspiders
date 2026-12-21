@@ -3,9 +3,10 @@
 为什么是「访客令牌常驻、管理员令牌临时」而不是反过来：设备上常驻的那把钥匙决定了
 「忘了切换」时的后果。常驻的是访客令牌，忘了锁也只是看不到；临时解锁的完整令牌存在
 sessionStorage（关标签页即失效），前端 30 分钟无操作自动上锁。
+不想每次输令牌：设备上另存一把设备钥匙，连点 Logo 10 下就拿它临时解锁，规则同上。
 
 判定（`role()`）：
-  - x-token / Bearer 是管理员令牌 → full；
+  - x-token / Bearer 是管理员令牌或设备钥匙（`app.core.device_keys`）→ full；
   - x-token 是 App 令牌 → app（只对 require_app_token 路由有效，不受隐私模式影响）；
   - 带了别的 x-token / Bearer（访客令牌、乱填的）→ guest；
   - 什么凭据都没带：有有效的解锁 cookie → full，否则 guest。
@@ -34,7 +35,9 @@ from pydantic import BaseModel
 
 from app.core.logging import get_logger
 from app.core.module import Module
-from app.core.security import _same, api_key_scheme, is_full_token, is_guest_token, require_full_token
+from app.core import device_keys
+from app.core.security import (_same, api_key_scheme, is_full_token, is_guest_token, require_admin_only,
+                               require_full_token)
 from app.core.settings import settings
 
 logger = get_logger("PRIVACY")
@@ -187,7 +190,12 @@ class PrivacyGate:
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         hidden: frozenset[str] = frozenset()
-        if role(headers) == "guest":
+        # 设备钥匙要查库（有缓存）：缓存过期那次别卡住事件循环
+        if device_keys.PREFIX in headers.get("x-token", "") + headers.get("authorization", ""):
+            r = await asyncio.to_thread(role, headers)
+        else:
+            r = role(headers)
+        if r == "guest":
             hidden = await asyncio.to_thread(hidden_modules, self.mods)
             if hidden and self.blocked(scope.get("path", ""), hidden):
                 body = json.dumps({"detail": "Not Found"}).encode()
@@ -272,7 +280,8 @@ def guest_token():
 
 @router.post("/unlock", summary="发解锁 cookie（<img>/<audio>/iframe 带不了请求头）",
              dependencies=[Depends(require_full_token)])
-def unlock(request: Request, response: Response):
+def unlock(request: Request, response: Response, api_key: str | None = Security(api_key_scheme)):
+    device_keys.touch(api_key)
     response.set_cookie(COOKIE, make_cookie(), max_age=COOKIE_TTL, httponly=True, samesite="strict",
                         secure=_secure(request), path="/")
     return {"ok": True, "ttl": COOKIE_TTL}
@@ -281,4 +290,36 @@ def unlock(request: Request, response: Response):
 @router.post("/lock", summary="删解锁 cookie（关页面时 sendBeacon，不要求令牌）")
 def lock(request: Request, response: Response):
     response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict", secure=_secure(request))
+    return {"ok": True}
+
+
+# ── 设备钥匙 ──
+
+
+class DeviceIn(BaseModel):
+    label: str = ""
+
+
+@router.post("/devices", summary="给这台设备发一把钥匙（之后连点 Logo 解锁；只认管理员令牌原文）",
+             dependencies=[Depends(require_admin_only)])
+def issue_device(body: DeviceIn):
+    # 例外地回显：钥匙是新生成的，原文只在这一次出现，库里只存哈希
+    if not enabled():
+        raise HTTPException(404, "没配置访客令牌")
+    key, rec = device_keys.issue(body.label)
+    return {"key": key, "device": device_keys.public_view(rec)}
+
+
+@router.get("/devices", summary="已记住的设备", dependencies=[Depends(require_full_token)])
+def list_devices(request: Request, api_key: str | None = Security(api_key_scheme)):
+    # 用管理员令牌解锁时 x-token 不是钥匙：前端另用 x-device-key 头告诉我本设备是哪把
+    cur = device_keys.find(api_key) or device_keys.find(request.headers.get("x-device-key"))
+    return {"devices": [device_keys.public_view(d) for d in device_keys.devices()],
+            "current": cur["id"] if cur else None}
+
+
+@router.delete("/devices/{device_id}", summary="吊销一台设备的钥匙", dependencies=[Depends(require_full_token)])
+def revoke_device(device_id: str):
+    if not device_keys.revoke(device_id):
+        raise HTTPException(404, "没有这台设备")
     return {"ok": True}

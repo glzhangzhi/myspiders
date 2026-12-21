@@ -13,9 +13,19 @@ def _same(a: str | None, b: str) -> bool:
     return bool(a) and bool(b) and hmac.compare_digest(a.encode(), b.encode())
 
 
-def is_full_token(tok: str | None) -> bool:
-    """完整的管理员令牌（不受隐私模式限制）。"""
+def is_admin_token(tok: str | None) -> bool:
+    """管理员令牌原文本身（签发设备钥匙只认它）。"""
     return _same(tok, settings.admin_token)
+
+
+def is_full_token(tok: str | None) -> bool:
+    """完整权限（不受隐私模式限制）：管理员令牌，或一把没吊销的设备钥匙（见 app.core.device_keys）。"""
+    if is_admin_token(tok):
+        return True
+    if not (tok and settings.admin_token and settings.guest_token):  # 隐私模式没开时设备钥匙不生效
+        return False
+    from app.core import device_keys
+    return device_keys.find(tok) is not None
 
 
 def is_guest_token(tok: str | None) -> bool:
@@ -34,7 +44,7 @@ def require_admin_token(api_key: str | None = Security(api_key_scheme)) -> str:
 
 
 def require_full_token(api_key: str | None = Security(api_key_scheme)) -> str:
-    """只认完整的管理员令牌：隐私模式的配置、解锁。"""
+    """只认完整权限（管理员令牌或设备钥匙）：隐私模式的配置、解锁。"""
 
     if not settings.admin_token:
         raise HTTPException(status_code=500, detail="管理员令牌未配置")
@@ -55,4 +65,14 @@ def require_app_token(api_key: str | None = Security(api_key_scheme)) -> str:
         raise HTTPException(status_code=500, detail="管理员令牌未配置")
     if not (is_full_token(api_key) or is_guest_token(api_key) or _same(api_key, settings.app_token)):
         raise HTTPException(status_code=401, detail="invalid token")
+    return api_key
+
+
+def require_admin_only(api_key: str | None = Security(api_key_scheme)) -> str:
+    """只认管理员令牌原文：签发设备钥匙。用设备钥匙再签一把，丢一台设备就等于丢了全部。"""
+
+    if not settings.admin_token:
+        raise HTTPException(status_code=500, detail="管理员令牌未配置")
+    if not is_admin_token(api_key):
+        raise HTTPException(status_code=401, detail="需要管理员令牌")
     return api_key

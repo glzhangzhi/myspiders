@@ -12,11 +12,13 @@ export interface RequestOpts {
   signal?: AbortSignal;
   /** 401 时不弹令牌框（探测「我有没有这个权限」用）。 */
   quiet?: boolean;
+  /** 额外的请求头。 */
+  headers?: Record<string, string>;
 }
 
 /** 所有请求都带 x-token（读接口不需要也无妨）；401 时提示输入 token。 */
 export async function api<T = unknown>(path: string, opts: RequestOpts = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json', ...opts.headers };
   if (token.value) headers['x-token'] = token.value;
   let body: BodyInit | undefined;
   if (opts.body !== undefined) {

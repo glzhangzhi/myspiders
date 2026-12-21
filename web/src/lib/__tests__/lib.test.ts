@@ -93,6 +93,43 @@ describe('api', () => {
     expect(sessionStorage.getItem('myspiders-token-full')).toBe('FULL');
     expect(token.value).toBe('FULL');
   });
+  it('管理员令牌解锁时顺手领设备钥匙；之后凭钥匙解锁，钥匙失效就删掉', async () => {
+    const { acceptToken, lock, unlockWithDevice, token } = await import('../token');
+    let revoked = false;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const t = (init?.headers as Record<string, string> | undefined)?.['x-token'];
+      if (url === '/api/privacy/whoami') {
+        const full = t === 'FULL' || (t === 'dk_1' && !revoked);
+        return new Response(JSON.stringify({ valid: full || t === 'GUEST', full, privacy: full }));
+      }
+      if (url === '/api/privacy/guest-token') return new Response(JSON.stringify({ token: 'GUEST' }));
+      if (url === '/api/privacy/devices') return new Response(JSON.stringify({ key: 'dk_1' }), { status: t === 'FULL' ? 200 : 401 });
+      return new Response('{}');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await unlockWithDevice()).toBe('none');
+    await acceptToken('FULL');
+    expect(localStorage.getItem('myspiders-device-key')).toBe('dk_1');
+    await lock();
+    expect(token.value).toBe('GUEST');
+    expect(await unlockWithDevice()).toBe('unlocked');
+    expect(token.value).toBe('dk_1');
+    await lock();
+    revoked = true;
+    expect(await unlockWithDevice()).toBe('revoked');
+    expect(localStorage.getItem('myspiders-device-key')).toBeNull();
+    expect(token.value).toBe('GUEST');
+  });
+  it('连点计数：10 下才算，间隔太长从头数', async () => {
+    const { makeTapCounter } = await import('../token');
+    const tap = makeTapCounter(10, 800);
+    let t = 1000;
+    for (let i = 0; i < 9; i++) expect(tap((t += 300))).toBe(false);
+    expect(tap((t += 2000))).toBe(false); // 断了，从 1 重新数
+    for (let i = 0; i < 8; i++) expect(tap((t += 300))).toBe(false);
+    expect(tap((t += 300))).toBe(true);
+    expect(tap((t += 300))).toBe(false); // 数满清零
+  });
   it('POST 对象自动 JSON 序列化', async () => {
     const { api } = await import('../api');
     const fetchMock = vi.fn().mockResolvedValue(new Response('{"ok":true}', { status: 200 }));
