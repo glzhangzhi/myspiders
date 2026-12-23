@@ -79,8 +79,9 @@ export function setToken(v: string): void {
 
 // ── 解锁 / 上锁 ──
 
-let renewTimer = 0;
 let idleTimer = 0;
+let renewedAt = 0;
+let renewing: Promise<void> | null = null;
 let lastActive = Number(ss()?.getItem(ACTIVE_KEY) || 0) || Date.now();
 
 async function renewCookie(): Promise<void> {
@@ -89,8 +90,30 @@ async function renewCookie(): Promise<void> {
   try {
     const r = await fetch('/api/privacy/unlock', { method: 'POST', headers: { 'x-token': t } });
     if (r.status === 401) { void lockAndReload(); return; } // 管理员令牌换过了
-    if (r.ok) cookieReady.value = true;
+    if (r.ok) { cookieReady.value = true; renewedAt = Date.now(); }
   } catch { /* 断网：下次再续 */ }
+}
+
+/** 离上次续成功满 4 分钟才续；正在续的那次大家一起等。 */
+function renewIfDue(): Promise<void> {
+  if (renewing) return renewing;
+  if (!fullToken.peek() || Date.now() - renewedAt < RENEW_MS) return Promise.resolve();
+  renewing = renewCookie().finally(() => { renewing = null; });
+  return renewing;
+}
+
+const retried = new WeakMap<HTMLImageElement, string>();
+
+/** 本站图片没加载出来，多半是 cookie 刚好过期（切回页面时图片可能抢在补续之前）：续上再载，同一地址只重来一次。 */
+async function retryImage(e: Event): Promise<void> {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !fullToken.peek()) return;
+  const src = img.src;
+  if (!src.startsWith(`${location.origin}/`) || retried.get(img) === src) return;
+  await renewIfDue();
+  if (Date.now() - renewedAt >= RENEW_MS || img.src !== src) return; // 没续上，或者已经换成别的图
+  retried.set(img, src);
+  img.src = src;
 }
 
 function touch() {
@@ -115,10 +138,16 @@ export function watchActivity(win: Window | null | undefined): void {
   try { for (const ev of ACTIVITY) win.addEventListener(ev, touch, { passive: true, capture: true }); } catch { /* 跨源 */ }
 }
 
+/** 在后台不续（没人看就让 cookie 过期），所以切回来那一刻要马上补：固定每 4 分钟续、在后台就跳过的话，
+ *  回来后最多有 4 分钟图片全是 404，而页面其余部分照常，看着像「没有封面」。 */
+function tick() {
+  checkIdle();
+  if (!document.hidden) void renewIfDue();
+}
+
 function startTimers() {
-  clearInterval(renewTimer); clearInterval(idleTimer);
-  renewTimer = window.setInterval(() => { if (!document.hidden) void renewCookie(); }, RENEW_MS);
-  idleTimer = window.setInterval(checkIdle, 20_000);
+  clearInterval(idleTimer);
+  idleTimer = window.setInterval(tick, 20_000);
 }
 
 /** Alt+L：立刻上锁（只在解锁状态下有反应）。用 code 不用 key：Mac 上 Alt+L 打出来的是 ¬。 */
@@ -131,12 +160,13 @@ export async function unlock(full: string): Promise<void> {
   ss()?.setItem(FULL_KEY, full);
   touch(); ss()?.setItem(ACTIVE_KEY, String(lastActive));
   startTimers();
-  await renewCookie();
+  renewedAt = 0;
+  await renewIfDue();
 }
 
 /** 上锁：丢掉这个标签页里的管理员令牌，删解锁 cookie。 */
 export async function lock(): Promise<void> {
-  clearInterval(renewTimer); clearInterval(idleTimer);
+  clearInterval(idleTimer);
   fullToken.value = '';
   cookieReady.value = false;
   ss()?.removeItem(FULL_KEY);
@@ -184,12 +214,13 @@ export async function acceptToken(v: string): Promise<'unlocked' | 'saved' | 'in
 /** 启动时：恢复解锁状态（续 cookie）；然后在后台检查老设备——localStorage 里存的是管理员令牌时，
  *  挪进 sessionStorage、换成访客令牌，重载一次让 iframe 等带上 cookie。 */
 export async function initToken(): Promise<void> {
-  window.addEventListener('visibilitychange', checkIdle);
+  window.addEventListener('visibilitychange', tick);
+  window.addEventListener('error', (e) => { void retryImage(e); }, true); // 资源的 error 不冒泡，只能在捕获阶段接
   watchActivity(window);
   try {
     if (fullToken.peek()) {
       if (Date.now() - lastActive > IDLE_MS) await lock();
-      else { startTimers(); await renewCookie(); }
+      else { startTimers(); await renewIfDue(); }
     }
   } finally { tokenReady.value = true; }
   const dev = deviceToken.peek();
