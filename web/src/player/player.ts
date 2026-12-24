@@ -25,6 +25,8 @@ export interface Track {
   /** 续播位置（秒）。 */
   startAt?: number;
   duration?: number;
+  /** 播放条不显示时间数字，只留进度条。 */
+  hideTime?: boolean;
   /** done = 听完了（pos 是结尾）。 */
   savePos?: (pos: number, done: boolean) => void | Promise<unknown>;
   /** 这条自己的「下一条」：有它就只认它，不用 `setNext` 交进来的（别的功能的队列不会接在它后面响）。 */

@@ -27,12 +27,12 @@ export function PlayerBar() {
         <button class="player-btn close" onClick={stop} aria-label="关闭播放器">✕</button>
       </div>
       <div class="player-seek">
-        <span>{fmtClock(pos)}</span>
+        {!s.track.hideTime && <span>{fmtClock(pos)}</span>}
         <input ref={bar} type="range" min={0} max={dur || 1} step={1} value={Math.min(pos, dur || 1)} aria-label="播放进度"
           style={{ '--p': `${dur ? (pos / dur) * 100 : 0}%` } as never}
           onInput={(e) => setDrag(Number((e.target as HTMLInputElement).value))}
           onChange={(e) => { seek(Number((e.target as HTMLInputElement).value)); setDrag(null); }} />
-        <span>{fmtClock(dur)}</span>
+        {!s.track.hideTime && <span>{fmtClock(dur)}</span>}
       </div>
     </div>
   );
