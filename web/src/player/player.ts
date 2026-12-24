@@ -27,6 +27,8 @@ export interface Track {
   duration?: number;
   /** done = 听完了（pos 是结尾）。 */
   savePos?: (pos: number, done: boolean) => void | Promise<unknown>;
+  /** 这条自己的「下一条」：有它就只认它，不用 `setNext` 交进来的（别的功能的队列不会接在它后面响）。 */
+  next?: NextFn;
   /** 暂停后继续播之前调：回一个位置（秒）就先跳过去，回 null 照常继续。要快 —— 慢了也只等 2 秒。 */
   syncPos?: () => Promise<number | null>;
 }
@@ -79,8 +81,15 @@ export const hasNext = signal(false);
 export function setNext(fn: NextFn | null) {
   nextFn = fn;
   hasNext.value = !!fn;
+  syncNextButton();
+}
+
+function runNext(user: boolean) { (player.value.track?.next ?? nextFn)?.({ user }); }
+
+function syncNextButton() {
   if (!('mediaSession' in navigator)) return;
-  try { navigator.mediaSession.setActionHandler('nexttrack', fn ? () => nextFn?.({ user: false }) : null); } catch { /* 不支持 */ }
+  const on = !!(player.value.track?.next ?? nextFn);
+  try { navigator.mediaSession.setActionHandler('nexttrack', on ? () => runNext(false) : null); } catch { /* 不支持 */ }
 }
 
 // ── 出声之前的检查（功能页交进来；播放器不认识具体规则，比如「只用耳机播」）──
@@ -139,7 +148,7 @@ function el(): HTMLAudioElement {
   a.addEventListener('pause', () => { set({ playing: false }); setMs('paused'); save(true); });
   a.addEventListener('waiting', () => set({ loading: true }));
   a.addEventListener('canplay', () => set({ loading: false }));
-  a.addEventListener('ended', () => { set({ playing: false }); save(true); nextFn?.({ user: false }); });
+  a.addEventListener('ended', () => { set({ playing: false }); save(true); runNext(false); });
   a.addEventListener('error', () => set({ loading: false, playing: false, error: '播放失败（文件可能已被清理，重新点一次会重新下载）' }));
   audio = a;
   installMediaSession();
@@ -186,6 +195,7 @@ export function play(t: Track) {
   if (cur && cur.id === t.id && a.src) { if (a.paused) void startAudio(a, t.id); return; }
   if (cur) save(true);
   set({ track: t, playing: false, pos: t.startAt ?? 0, dur: t.duration ?? 0, loading: true, error: null });
+  syncNextButton();
   releaseBlob(a);
   a.src = t.url;
   const start = t.startAt ?? 0;
@@ -217,7 +227,7 @@ function resume() {
 export function toggle() {
   const a = el();
   // 没有轨道（常驻的空闲态）：▶ = 播「下一条」（功能页决定是哪条，比如播放队列里第一条没听完的）
-  if (!player.value.track) { nextFn?.({ user: true }); return; }
+  if (!player.value.track) { runNext(true); return; }
   if (!a.paused) { a.pause(); return; }
   resume();
 }
