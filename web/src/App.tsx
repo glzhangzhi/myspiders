@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { lazy, LocationProvider, Route, Router, useLocation } from 'preact-iso';
+import { ErrorBoundary, lazy, LocationProvider, Route, Router, useLocation } from 'preact-iso';
 import { ClaudeUsagePage } from './pages/ClaudeUsage';
 import { Embedded } from './pages/Embedded';
 import { NintendoPage } from './pages/Nintendo';
@@ -29,6 +29,13 @@ const FlightsPage = lazy(() => import('./pages/Flights').then((m) => m.FlightsPa
 const PRIVATE_PAGES = Object.fromEntries(
   Object.entries(import.meta.glob<{ Page: () => preact.JSX.Element }>('./private/*/index.tsx'))
     .map(([path, load]) => [path.split('/')[2], lazy(() => load().then((m) => m.Page))]),
+);
+
+// 不带外壳的挂件页（web/src/private/<id>/widget.tsx，导出 `Widget`）：/dashboard/widget/<id>，给桌面挂件
+// （DshTray）里的第二个 WebView 用。同样只走 glob，公开仓库里没有就是空的。
+const WIDGETS = Object.fromEntries(
+  Object.entries(import.meta.glob<{ Widget: () => preact.JSX.Element }>('./private/*/widget.tsx'))
+    .map(([path, load]) => [path.split('/')[2], lazy(() => load().then((m) => m.Widget))]),
 );
 
 const NATIVE_PAGES: Record<string, () => preact.JSX.Element> = {
@@ -137,5 +144,8 @@ function Shell() {
 }
 
 export function App() {
+  const w = /^\/dashboard\/widget\/([\w-]+)/.exec(location.pathname)?.[1];
+  const Widget = w ? WIDGETS[w] : undefined;
+  if (Widget) return <LocationProvider><ErrorBoundary><Widget /></ErrorBoundary></LocationProvider>;
   return <LocationProvider><Shell /></LocationProvider>;
 }

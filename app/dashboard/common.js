@@ -155,6 +155,25 @@ function escAttr(s) {
   window.addEventListener('blur', hide);
 })();
 
+// ── 弹窗「点外面关闭」的守卫 ──────────────────────────────
+// 在输入框里拖选文字、松手时鼠标划到弹窗外，浏览器会把 click 派给遮罩，弹窗就关了，改到一半的内容也没了。
+// 按下和松开都在遮罩上才放行。只管铺满视口的 fixed 元素：普通按钮里按在图标上、松在文字上是正常点击。
+// 新前端的同一条规则在 web/src/lib/outside.ts。
+(function initMaskGuard() {
+  if (window.__maskGuard) return;
+  window.__maskGuard = true;
+  let down = null, up = null;
+  document.addEventListener('mousedown', function (ev) { down = ev.target; up = null; }, true);
+  document.addEventListener('mouseup', function (ev) { up = ev.target; }, true);
+  document.addEventListener('click', function (ev) {
+    const t = ev.target, d = down, u = up;
+    down = up = null;
+    if (!d || !u || (d === t && u === t) || !(t instanceof Element)) return;
+    const r = t.getBoundingClientRect();
+    if (getComputedStyle(t).position === 'fixed' && r.width >= window.innerWidth - 20 && r.height >= window.innerHeight - 20) ev.stopImmediatePropagation();
+  }, true);
+})();
+
 // ── Telegram 扫码登录弹窗 ──────────────────────────────
 // 任意页面调用即可：触发后端启动扫码流程，轮询状态并实时刷新二维码，
 // 扫码成功后自动提示。依赖本域已保存 admin token（getToken）。

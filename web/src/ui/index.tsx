@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { glyph } from './icons';
-import { useEffect } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
+import { useOutside } from '../lib/outside';
 
 // 标题开头的 emoji（「💾 备份」）自动放进左边的图标方块；没有 emoji 的标题就不画方块。
 const LEAD_ICON = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*(.*)$/su;
@@ -122,12 +123,16 @@ export function Async<T>(p: { q: { data?: T; error?: Error; loading: boolean }; 
 }
 
 export function Overlay(p: { onClose: () => void; children: ComponentChildren }) {
+  const outside = useOutside(p.onClose);
+  // 用 ref 拿最新的 onClose：effect 要等下一帧才重挂，刚打完字就按 Esc 会用到旧的，关掉时以为没改过、不保存
+  const latest = useRef(p.onClose);
+  latest.current = p.onClose;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') p.onClose(); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') latest.current(); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [p.onClose]);
-  return <div class="overlay" onClick={(e) => { if (e.target === e.currentTarget) p.onClose(); }}>{p.children}</div>;
+  }, []);
+  return <div class="overlay" {...outside}>{p.children}</div>;
 }
 
 export function Drawer(p: { title: ComponentChildren; onClose: () => void; actions?: ComponentChildren; children: ComponentChildren }) {

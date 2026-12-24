@@ -855,12 +855,15 @@ async function pushToKindle() {
 // ═══════════════════════════════════════════
 // 弹窗基础
 // ═══════════════════════════════════════════
-// 弹窗关闭有三个出口（点遮罩 / Esc / 取消按钮），全部走 requestClose()：
-// 表单没动过就直接关，动过了才弹二次确认。closeModal() 是无条件强制关闭，
+// 弹窗关闭有三个出口：点遮罩 / Esc 走 leaveModal()，取消按钮走 requestClose()。
+// 表单没动过都直接关。动过了：编辑已有菜谱时，点遮罩 / Esc = 保存并关闭（全站同一规则，见 CLAUDE.md），
+// 取消按钮问一句要不要放弃；新建和 AI 转换三个出口都只问，不自动存半成品、不自动触发要花钱的转换。
+// closeModal() 是无条件强制关闭，
 // 只给保存成功、跳转到另一个弹窗这类"已经处理过内容"的路径用。
 let modalGuard = false;      // 当前弹窗是否需要脏检查
 let modalScope = null;       // 只有这些选择器命中的才算"内容"；null = 全部表单控件
 let modalBaseline = null;    // 打开那一刻的表单快照
+let modalSave = null;        // 点遮罩 / Esc 时用它保存；null = 不自动存，改为询问
 let pendingConfirm = null;   // 确认层点"确定"时要执行的动作
 
 // 把弹窗里的"内容"序列化成一个字符串，用于比较是否改动过。
@@ -891,10 +894,11 @@ function showModal(html, opts) {
   mask.addEventListener('mouseup', e => {
     const outside = downOnMask && e.target === mask;
     downOnMask = false;
-    if (outside) requestClose();
+    if (outside) leaveModal();
   });
   modalGuard = !!(opts && opts.guard);
   modalScope = (opts && opts.scope) || null;
+  modalSave = (opts && opts.save) || null;
   modalBaseline = modalGuard ? modalFormState() : null;
 }
 
@@ -902,7 +906,12 @@ function closeModal() {
   closeConfirm();
   detailSlug = null;
   document.getElementById('modal-root').innerHTML = '';
-  modalGuard = false; modalScope = null; modalBaseline = null;
+  modalGuard = false; modalScope = null; modalSave = null; modalBaseline = null;
+}
+
+function leaveModal() {
+  if (modalSave && modalDirty()) return modalSave();   // 没存上会留在弹窗里，内容还在
+  requestClose();
 }
 
 function requestClose() {
@@ -944,7 +953,7 @@ function runConfirm() { const fn = pendingConfirm; closeConfirm(); if (fn) fn();
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (confirmOpen()) return closeConfirm();   // Esc 先关确认层，等于"继续编辑"
-  requestClose();
+  leaveModal();
 });
 
 // 有未保存内容时，关标签页/刷新也拦一道（浏览器只允许显示它自己的措辞）
@@ -1178,14 +1187,17 @@ async function openEditor(slug) {
     <div class="modal-actions">
       <button class="btn" onclick="requestClose()">取消</button>
       <button class="btn btn-primary" onclick="saveEditor()">保存</button>
-    </div>`, { guard: true });
+    </div>`, { guard: true, save: slug ? () => saveEditor(true) : null });
 }
 
 function collectTags(id) {
   return [...document.querySelectorAll('#' + id + ' .chip.active')].map(c => c.dataset.tag);
 }
 
-async function saveEditor() {
+let editSaving = false;
+// leave：点外面 / Esc 触发的保存，存完整个退出，不回详情
+async function saveEditor(leave) {
+  if (editSaving) return;
   const title = document.getElementById('ed-title').value.trim();
   if (!title) return showToast('菜名不能为空', 'error');
 
@@ -1211,6 +1223,7 @@ async function saveEditor() {
     custom_tags: custom,
   };
 
+  editSaving = true;
   try {
     if (editSlug) {
       await api('/' + encodeURIComponent(editSlug), { method: 'PATCH', headers: hdr(true), body: JSON.stringify(payload) });
@@ -1221,8 +1234,9 @@ async function saveEditor() {
     const back = editSlug;
     closeModal(); reload();   // 已落库，无条件关
     // 从详情点「编辑」进来的，存完回到那道菜的详情，而不是直接退回列表
-    if (back) openDetail(back);
+    if (back && !leave) openDetail(back);
   } catch (e) { showToast('保存失败: ' + e.message, 'error'); }
+  finally { editSaving = false; }
 }
 
 // ═══════════════════════════════════════════
